@@ -28,7 +28,7 @@ targets:
           - Resources/Licenses
       # Folder references: copied as directories, so the bundle has Web/ (served to
       # the web view at unkernel://app/) and Licenses/ (Acknowledgements).
-      # App/Web is built by scripts/build-web.sh and committed.
+      # App/Web is built by Scripts/build-web.sh and committed.
       - path: App/Web
         type: folder
         buildPhase: resources

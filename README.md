@@ -22,9 +22,9 @@ unsupported iOS versions.
 | `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Core/` (pure logic, unit-tested) |
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (distro), `build-info.json`, `SHA256SUMS` |
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script) |
-| `App/Resources/Assets.xcassets` | App icon (made by `scripts/make-icon.swift`), accent and launch colors |
+| `App/Resources/Assets.xcassets` | App icon (made by `Scripts/make-icon.swift`), accent and launch colors |
 | `web/` | Web source: `package.json` + `package-lock.json` (pinned), `src/main.ts`, `src/index.html`, `src/style.css` |
-| `scripts/build-web.sh` | Reproducible web build into `App/Web/` |
+| `Scripts/build-web.sh` | Reproducible web build into `App/Web/` |
 | `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
 | `.github/workflows/testflight.yml` | CI: tests on every push/PR; TestFlight on push to `main` |
@@ -46,7 +46,7 @@ The Xcode build needs neither Node nor the network: `App/Web/` is committed.
 ### Rebuilding the web bundle
 
 ```sh
-scripts/build-web.sh     # Node 20+ and curl; then commit App/Web and App/Resources/Licenses
+Scripts/build-web.sh     # Node 20+ and curl; then commit App/Web and App/Resources/Licenses
 ```
 
 The script runs `npm ci` in `web/`, downloads `alpine.erofs`, `distros.json` and
@@ -60,7 +60,7 @@ next to `app.js`), copies the kernel and image, writes `build-info.json` and
 
 To bump unkernel: change the version in `web/package.json`, run
 `npm install --package-lock-only` in `web/`, then update `UNKERNEL_VERSION`,
-`UNKERNEL_COMMIT` and the SHA-256 values in `scripts/build-web.sh`.
+`UNKERNEL_COMMIT` and the SHA-256 values in `Scripts/build-web.sh`.
 
 Pinned versions (`App/Web/build-info.json`):
 
@@ -191,20 +191,40 @@ are shown in the app under Settings › Acknowledgements.
 
 ## CI / TestFlight
 
-`.github/workflows/testflight.yml` follows checkride-ios. It runs on the org
-runner `[self-hosted, macOS, ARM64, mac-mini]`.
+`.github/workflows/testflight.yml` follows **textvault-ios**. Every job runs on
+the org runner `[self-hosted, macOS, ARM64, mac-mini]`. The signing helpers
+are in `Scripts/` (Python):
 
-- **test** (every push and PR): reclaim disk, verify the `App/Web` checksums,
-  `xcodegen generate`, create a per-run "Unkernel CI" simulator,
-  `xcodebuild test`, delete the simulator.
+| Script | Role |
+| --- | --- |
+| `ci_signing.py` | Shared helpers and the target table: `dev.jarobe.unkernel` → target `Unkernel`, no entitlements, portal name "Unkernel"; `REPO = jarobelabs/unkernel-ios` |
+| `verify_ci_signing_identity.py` | Fails early unless the imported p12 is Apple Distribution; exports its serial |
+| `prepare_appstore_signing.py` | ASC API: **registers the bundle ID if missing**, enables needed capabilities (none), creates or reuses an `IOS_APP_STORE` profile for the CI cert, installs it, and writes the manual `exportOptions.plist` and signing map |
+| `apply_ci_signing.py` | Patches only Unkernel's Release config in the generated pbxproj to Manual + Distribution + that profile (`project.yml` stays Automatic for local builds) |
+| `distribute_testflight.py` | Waits for processing and adds the build to every internal TestFlight group |
+| `test_ci_signing.py` | Unit tests (no certs, keychain or network): `python3 -m unittest discover -s Scripts -p 'test_*.py'` |
+
+- **test** (every push and PR): reclaim disk (the runner's disk is nearly full),
+  `xcodegen generate`, verify the `App/Web` checksums, run the signing-script
+  unit tests, create a per-run "Unkernel CI …" simulator, run `xcodebuild test`,
+  then delete the simulator and `.build`.
 - **publish** (push to `main`, or manual with `publish=true`):
-  1. Import the signing identities from `SIGNING_CERT_BUNDLE_BASE64` into a
-     throwaway keychain (mint the bundle with `scripts/mint-ci-signing-bundle.sh`).
-  2. Archive with the ASC API key (`ASC_KEY_ID`, `ASC_ISSUER_ID`,
-     `ASC_KEY_CONTENT` base64 .p8). The build number is
-     `git rev-list --count HEAD + 100`.
-  3. Export with `exportOptions.plist` (`destination: upload`), which uploads to
-     TestFlight.
+  1. Write `ASC_KEY_P8`, the raw .p8 PEM text (not base64).
+  2. Import `APPLE_DISTRIBUTION_CERT_P12` / `APPLE_DISTRIBUTION_CERT_PASSWORD`
+     into an isolated keychain, and verify it is Apple Distribution.
+  3. Run `prepare_appstore_signing.py`, then `apply_ci_signing.py`.
+  4. Archive (Release). The build number is `git rev-list --count HEAD`.
+  5. Export with the generated manual exportOptions (`destination: upload`),
+     which uploads to TestFlight.
+  6. Run `distribute_testflight.py --bundle-id dev.jarobe.unkernel`.
+  7. Clean up the key, keychain, venv and DerivedData.
 
-The App Store Connect app record for `dev.jarobe.unkernel` (team `93ULHT2WRG`)
-must exist before the first upload.
+Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
+`APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD`.
+
+The app has no App Groups or other entitlements. The ASC API cannot create app
+groups, so adding one would need a manual developer-portal step. The bundle ID
+is registered automatically, but the App Store Connect *app record* for
+`dev.jarobe.unkernel` (team `93ULHT2WRG`) must exist before the first upload.
+The committed `exportOptions.plist` (the same as textvault's) is only for local
+`-exportArchive`; CI uses the generated manual one.

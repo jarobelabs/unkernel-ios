@@ -94,7 +94,7 @@ final class WebAssetResponderTests: XCTestCase {
         XCTAssertEqual(r.headers["Allow"], "GET, HEAD")
     }
 
-    /// The committed web build is present and complete (catches a forgotten scripts/build-web.sh).
+    /// The committed web build is present and complete (catches a forgotten Scripts/build-web.sh).
     func testCommittedWebBuildIsComplete() throws {
         let web = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

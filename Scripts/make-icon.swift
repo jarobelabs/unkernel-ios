@@ -2,7 +2,7 @@
 // Draws the app icon: a ">_" prompt on a deep teal-to-navy gradient, 1024x1024,
 // opaque (App Store icons may not have alpha).
 //
-//   swift scripts/make-icon.swift App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+//   swift Scripts/make-icon.swift App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 import AppKit
 import CoreGraphics
 import CoreText

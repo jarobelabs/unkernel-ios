@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the web bundle the app serves to its WKWebView into App/Web/.
 #
-#   scripts/build-web.sh
+#   Scripts/build-web.sh
 #
 # Inputs, all pinned:
 #   web/package-lock.json      unkernel (SDK + kernel wasm), @xterm/xterm, @xterm/addon-fit, esbuild

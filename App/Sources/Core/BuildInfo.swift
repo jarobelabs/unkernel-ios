@@ -1,6 +1,6 @@
 import Foundation
 
-/// App/Web/build-info.json, written by scripts/build-web.sh: what the bundled
+/// App/Web/build-info.json, written by Scripts/build-web.sh: what the bundled
 /// web build was made from.
 struct BuildInfo: Decodable, Sendable {
     var unkernel: String
