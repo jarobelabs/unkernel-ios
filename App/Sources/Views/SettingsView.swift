@@ -108,7 +108,11 @@ struct SettingsView: View {
                     }
                     LabeledContent("Device Memory", value: VMController.gib(vm.physicalMemory))
                     LabeledContent("Guest RAM", value: memoryLine)
-                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills)")
+                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills) (\(vm.bootKills) during boot)")
+                    if let last = vm.lastKillDescription {
+                        LabeledContent("Last Stop", value: last)
+                    }
+                    LabeledContent("JIT", value: vm.bootJIT ? "On" : "Off (saves memory)")
                     LabeledContent("Page Loads", value: "\(vm.pageLoads)")
                     NavigationLink("Log") { LogView() }
                 }
