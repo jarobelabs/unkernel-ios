@@ -91,6 +91,10 @@ binaries that execute only inside the WebAssembly virtual machine, interpreted
 by the kernel's emulator. They never run as native iOS code and cannot call
 iOS APIs. The Network toggle in Settings keeps the machine fully offline.
 
+Settings > About links to the Privacy Policy, Support and App Source Code
+(URLs in `App/Sources/Core/AppLinks.swift`). Before submitting, check that each
+returns HTTP 200.
+
 ## Architecture
 
 ```

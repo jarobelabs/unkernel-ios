@@ -113,12 +113,25 @@ struct SettingsView: View {
 
                 Section("About") {
                     NavigationLink("Acknowledgements") { AcknowledgementsView(info: info) }
-                    Link(destination: URL(string: "https://unkernel.dev")!) {
-                        Label("unkernel.dev", systemImage: "safari")
+                    Link(destination: AppLinks.privacyPolicy) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
                     }
+                    .accessibilityIdentifier("about-privacy")
+                    Link(destination: AppLinks.support) {
+                        Label("Support", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("about-support")
+                    Link(destination: AppLinks.appSource) {
+                        Label("App Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .accessibilityIdentifier("about-app-source")
                     Link(destination: URL(string: info.unkernelSource)!) {
                         Label("Kernel Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
+                    Link(destination: AppLinks.unkernelProject) {
+                        Label("unkernel project", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("about-unkernel-project")
                     LabeledContent("Version", value: appVersion)
                 }
             }
