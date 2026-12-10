@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Builds the web bundle the app serves to its WKWebView into App/Web/.
 #
 #   Scripts/build-web.sh
@@ -120,6 +121,10 @@ else
   } > "$LICENSES/xterm-addon-web-links-LICENSE.txt"
 fi
 cp "$CACHE/THIRD-PARTY.md" "$LICENSES/unkernel-THIRD-PARTY.md"
+# The app's own license and the GPL-2.0 §3(b) written offer, shown in
+# Settings › Acknowledgements; the root files are the source of truth.
+cp "$ROOT/LICENSE" "$LICENSES/unkernel-ios-LICENSE.txt"
+cp "$ROOT/SOURCE-OFFER.md" "$LICENSES/SOURCE-OFFER.md"
 
 xterm_version="$(node -p "require('$WEB/node_modules/@xterm/xterm/package.json').version")"
 fit_version="$(node -p "require('$WEB/node_modules/@xterm/addon-fit/package.json').version")"
@@ -150,3 +155,15 @@ JSON
 echo "==> App/Web"
 cat "$OUT/SHA256SUMS"
 du -sh "$OUT"
+
+# Package manifests (name, version, source, license per installed package),
+# read offline from the images. Needs an fsck.erofs with zstd support (see
+# Scripts/build-erofs-utils.sh); without it the committed TSVs stay as they
+# are, which the unit tests catch if the images changed.
+if [[ -x "$WEB/.cache/erofs-utils/bin/fsck.erofs" ]] \
+  || grep -q 'decompressors:.*zstd' <<<"$(fsck.erofs -V 2>&1 || true)"; then
+  echo "==> package manifests (Scripts/gen-manifests.sh)"
+  bash "$ROOT/Scripts/gen-manifests.sh"
+else
+  echo "warning: no fsck.erofs with zstd support (Scripts/build-erofs-utils.sh); package manifests not regenerated" >&2
+fi

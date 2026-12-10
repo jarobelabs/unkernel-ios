@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The page the Unkernel iOS app loads into its WKWebView: an xterm.js terminal
 // wired to an unkernel kernel (Linux compiled to WebAssembly) booting the
 // bundled Alpine image. Everything it loads is served by the app itself

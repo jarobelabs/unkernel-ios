@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Terminal size guards. Mirrors App/Sources/Core/TerminalGeometry.swift
 // (unit-tested there): a fit that yields NaN, Infinity or less than one cell
 // (a zero-size host mid-rotation) must never reach the guest.

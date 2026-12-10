@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Downloads the distro images that are too big to commit (debian.erofs, 78 MB)
 # into App/Web/, verifying each against its pinned SHA-256. Idempotent: a file
 # already present with the right hash is kept. Run before `xcodegen generate`

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import XCTest
 
 /// Copy and paste in the terminal (JAR-321), in the DEBUG terminal-only mode

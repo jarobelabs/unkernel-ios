@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 
 /// App/Web/build-info.json, written by Scripts/build-web.sh: what the bundled

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The one transformation applied to pasted text before it reaches the guest.
 // Every paste (keyboard bar, edit menu, toolbar menu, ⌘V / a WebKit paste
 // event) goes through window.UK.paste -> sanitizePaste -> term.paste, which

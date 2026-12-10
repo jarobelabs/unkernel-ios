@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 
 /// How much guest RAM to give the virtual machine. The guest's RAM is one
