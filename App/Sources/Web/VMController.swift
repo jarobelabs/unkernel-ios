@@ -24,6 +24,17 @@ final class VMController: NSObject {
 
     private(set) var phase: Phase = .starting
     private(set) var ctrlActive = false
+    /// Touch selection mode in the page (bar's Select toggle, or after a long press).
+    private(set) var selectMode = false
+    /// Whether the terminal has a selection.
+    private(set) var hasSelection = false
+    /// A short confirmation for ContentView's toast ("Copied selection").
+    private(set) var notice: Notice?
+
+    struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+    }
     /// What the page found about its environment (secure context, JSPI, ...), for Settings › Diagnostics.
     private(set) var environment: [(key: String, value: String)] = []
     private(set) var bootMilliseconds: Int?
@@ -99,11 +110,16 @@ final class VMController: NSObject {
         webView.isInspectable = true
         #endif
         webView.onShortcut = { [weak self] shortcut in self?.handle(shortcut) }
+        webView.onPasteText = { [weak self] text in self?.pasteText(text) }
+        webView.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        webView.onSelectAll = { [weak self] in self?.selectAll() }
         self.webView = webView
 
         let host = TerminalHostView(webView: webView)
         host.bar.onKey = { [weak self] key in self?.send(key) }
-        host.bar.onPaste = { [weak self] in self?.paste() }
+        host.bar.pasteTarget = webView.pasteReceiver
+        host.bar.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        host.bar.onSelectToggle = { [weak self] in self?.setSelectMode(!(self?.selectMode ?? false)) }
         host.bar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         host.onSettledResize = { [weak self] in self?.refitPage() }
         #if DEBUG
@@ -249,6 +265,9 @@ final class VMController: NSObject {
         phase = .starting
         ctrlActive = false
         hostView.bar.setControlActive(false)
+        updateSelectMode(false)
+        updateHasSelection(false)
+        webView.dismissEditMenu()
         bootMilliseconds = nil
         bootImage = nil
         installConfigScript()
@@ -333,20 +352,75 @@ final class VMController: NSObject {
         Task { await runPage("window.UK?.setCtrl(on)", arguments: ["on": on]) }
     }
 
+    /// The toolbar menu's Paste. (The keyboard bar's paste control, the edit
+    /// menu and ⌘V are system pastes that reach pasteText without this read.)
     func paste() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        guard let text = UIPasteboard.general.string else { return }
+        pasteText(text)
+    }
+
+    /// The only native path for pasted text into the page: window.UK.paste
+    /// (sanitizePaste, then xterm's bracketed paste). The string is passed as a
+    /// typed callAsyncJavaScript argument, never through a URL or an encoder.
+    func pasteText(_ text: String) {
+        guard !text.isEmpty else { return }
+        ctrlActive = false
+        hostView.bar.setControlActive(false)
+        #if DEBUG
+        // UI tests (ClipboardTests) read what reached this point: xterm's rows
+        // are not in the accessibility tree, and the runner cannot read the pasteboard.
+        hostView.bar.accessibilityValue = "pasted: \(text)"
+        #endif
         Task { await runPage("window.UK?.paste(text)", arguments: ["text": text]) }
+    }
+
+    /// Copies the terminal's selection to the pasteboard, then clears it and
+    /// leaves selection mode. False when nothing is selected.
+    @discardableResult
+    func copySelection() async -> Bool {
+        guard let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty else { return false }
+        UIPasteboard.general.string = selection
+        await runPage("window.UK?.clearSelection?.()")
+        return true
+    }
+
+    /// The bar's Copy key, the edit menu's Copy and ⌘C.
+    func copySelectionWithNotice() {
+        Task {
+            if await copySelection() { notify("Copied selection") }
+        }
     }
 
     /// Copies the terminal's selection; with nothing selected, the visible screen.
     /// Returns what was copied, for a confirmation.
     @discardableResult
     func copySelectionOrScreen() async -> CopyResult {
-        if let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty {
-            UIPasteboard.general.string = selection
-            return .selection
-        }
+        if await copySelection() { return .selection }
         return await copyScreen()
+    }
+
+    func setSelectMode(_ on: Bool) {
+        updateSelectMode(on)
+        Task { await runPage("window.UK?.setSelectMode?.(on)", arguments: ["on": on]) }
+    }
+
+    func selectAll() {
+        Task { await runPage("window.UK?.selectAll()") }
+    }
+
+    func notify(_ text: String) {
+        notice = Notice(text: text)
+    }
+
+    private func updateSelectMode(_ on: Bool) {
+        selectMode = on
+        hostView.bar.setSelectActive(on)
+    }
+
+    private func updateHasSelection(_ has: Bool) {
+        hasSelection = has
+        webView.hasSelection = has
+        hostView.bar.setCopyEnabled(has)
     }
 
     @discardableResult
@@ -470,6 +544,15 @@ final class VMController: NSObject {
             let on = message["on"] as? Bool ?? false
             ctrlActive = on
             hostView.bar.setControlActive(on)
+        case "selectMode":
+            updateSelectMode(message["on"] as? Bool ?? false)
+        case "selection":
+            updateHasSelection(message["has"] as? Bool ?? false)
+        case "editMenu":
+            // CSS px from the page's top left: points in the web view (the page is not zoomed).
+            guard let x = (message["x"] as? NSNumber)?.doubleValue, let y = (message["y"] as? NSNumber)?.doubleValue else { return }
+            if let has = message["hasSelection"] as? Bool { updateHasSelection(has) }
+            webView.presentEditMenu(at: CGPoint(x: x, y: y))
         case "diskError":
             let text = message["message"] as? String ?? ""
             dataDiskNote = "Saving failed: \(text)"

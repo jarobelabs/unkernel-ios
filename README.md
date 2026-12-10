@@ -29,7 +29,8 @@ unsupported iOS versions.
 | `Scripts/build-web.sh` | Reproducible web build into `App/Web/` |
 | `Scripts/fetch-distros.sh` | Downloads and SHA-256-verifies `debian.erofs` into `App/Web/` (idempotent) |
 | `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS, bug report context |
-| `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression) |
+| `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression); bar paste and selection mode (`ClipboardTests`) |
+| `web/test/` | `npm test` in `web/`: paste sanitizing and touch-selection helpers (`node --test`) |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
 | `.github/workflows/testflight.yml` | CI: tests on PRs and pushes to `main`; TestFlight on push to `main` |
 
@@ -113,9 +114,11 @@ web/src/main.ts: xterm.js  ⇄  unkernel createKernel({ kernel, distro: <debian|
 Bridge:
 - **Page to native:** `webkit.messageHandlers.uk.postMessage({type, …})` sends
   `loaded`, `environment`, `support`, `stage` (boot progress), `running`,
-  `exited`, `error`, `ctrl`, `log`, `diskError` and `net` (socket operations).
+  `exited`, `error`, `ctrl`, `log`, `diskError`, `net` (socket operations),
+  and for copy and paste `selection {has}`, `selectMode {on}` and
+  `editMenu {x, y, hasSelection}`.
 - **Native to page:** `callAsyncJavaScript` with typed arguments calls
-  `window.UK.input/key/setCtrl/paste/selection/screenText/setFontSize/refit/focus/blur/sync/stats/netStats`,
+  `window.UK.input/key/setCtrl/paste/selection/selectAll/setSelectMode/clearSelection/screenText/setFontSize/refit/focus/blur/sync/stats/netStats`,
   and `window.UKNet.event/resolved` for sockets (called synchronously so a
   connection's chunks stay in order). Settings reach the page at load through a
   `window.UK_CONFIG` user script: `{fontSize, persist, distro, network, forceTerminal}`.
@@ -365,19 +368,45 @@ transport-independent for that reason. DEBUG builds accept
   `termsize.ts`), and the guest gets `SIGWINCH` only on a real change.
 - A keyboard accessory bar: esc, tab, **ctrl** (sticky: it applies to the next
   key typed or tapped and lights up while armed), ← ↑ ↓ → (hold to repeat;
-  application-cursor aware, so vi/less work), `|` `~` `/` `-`, paste, and hide
-  keyboard. It is a plain view in our own window, pinned to
+  application-cursor aware, so vi/less work), `|` `~` `/` `-`, Select (a
+  toggle: one-finger drags select instead of scrolling), Copy (enabled while
+  there is a selection), Paste (a system `UIPasteControl`, so no "Allow Paste"
+  alert), and hide keyboard. It is a plain view in our own window, pinned to
   `keyboardLayoutGuide`, and shown only above a software keyboard (hidden with
   a hardware keyboard). It has no gesture recognizers: key repeat uses
   `touchDown` / `touchUp*` / `touchCancel` with a timer that stops on rotation,
   hide, window change and deinit. **WebKit's own form bar (‹ › ✓) still shows
   between our bar and the keyboard on iPhone.** No public API hides it, and the
   private class swap that used to hide it was removed (see below).
-- Hardware keyboards: xterm handles keys, including Ctrl and Cmd-V paste.
-  App shortcuts: ⌘+ / ⌘− / ⌘0 change the text size, ⌘. sends Esc.
+- Copy and paste:
+  - **Selecting.** xterm.js selects with a mouse only, so the page adds touch
+    selection (`web/src/touchselect.ts`, no native gesture recognizers). Long
+    press selects the word under the finger and enters selection mode. Dragging
+    then extends the selection, scrolling into scrollback when the finger is
+    in the top or bottom row. Lifting the finger shows the edit menu (Copy,
+    Paste, Select All; Paste only when nothing is selected), presented by a
+    `UIEditMenuInteraction` that is attached only while the menu is up. A tap
+    clears the selection. Outside selection mode, scrolling and tap-to-focus
+    are unchanged.
+  - **Pasting.** Every paste ends in `window.UK.paste` → `sanitizePaste`
+    (`web/src/paste.ts`) → `term.paste`, which brackets the paste when the
+    guest asked for it. That covers the bar's paste control, the edit menu,
+    the toolbar menu (via `VMController.pasteText`), and pastes WebKit performs
+    itself (⌘V, the keyboard's Paste), whose `paste` event the page
+    intercepts. `sanitizePaste` only removes bracketed-paste markers and turns
+    CRLF into CR; `#` and every other character pass through unchanged.
+    Pasting clears a sticky Ctrl (it used to survive and swallow the next key).
+  - **⌘V is deliberately not an app shortcut.** `TerminalWebView.keyCommands`
+    leaves it out, so WebKit does its native paste (no "Allow Paste" alert) and
+    the page's `paste` listener in `web/src/main.ts` routes it to
+    `window.UK.paste`. Adding a ⌘V key command as well would risk pasting twice.
+- Hardware keyboards: xterm handles keys, including Ctrl. ⌘V pastes (once,
+  through the path above), ⌘C copies the selection (and does nothing without
+  one; it never sends ^C), ⌘A selects all. App shortcuts: ⌘+ / ⌘− / ⌘0 change
+  the text size, ⌘. sends Esc.
 - Toolbar: smaller and larger text (saved in UserDefaults), and a menu with
   Paste, Copy (the selection, or the screen if nothing is selected), Copy
-  Screen, Show Keyboard and Restart Machine.
+  Screen, Select Text, Show Keyboard and Restart Machine.
 - Settings: text size, distro picker and the running image, network toggle and
   live counters, machine info (kernel version, CPUs, memory), Keep Changes
   toggle, Erase Saved Data, diagnostics (JSPI,
