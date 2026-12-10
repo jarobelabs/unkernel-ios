@@ -29,14 +29,12 @@ extension UIWindow {
 final class RageShake {
     static let shared = RageShake()
 
-    private var settings: AppSettings?
     private var makeContext: (() -> FeedbackContext)?
     private var observer: NSObjectProtocol?
     private weak var presented: UIViewController?
     private var lastShake = Date.distantPast
 
-    func install(settings: AppSettings, context: @escaping () -> FeedbackContext) {
-        self.settings = settings
+    func install(context: @escaping () -> FeedbackContext) {
         makeContext = context
         guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(forName: .deviceDidShake, object: nil, queue: .main) { note in
@@ -46,8 +44,7 @@ final class RageShake {
     }
 
     private func shaken(in window: UIWindow?) {
-        // Consent off: a shake does nothing.
-        guard let settings, settings.sendDiagnostics, let makeContext else { return }
+        guard Telemetry.isEnabled, let makeContext else { return }
         let now = Date()
         guard now.timeIntervalSince(lastShake) > 2 else { return }
         lastShake = now
@@ -63,7 +60,7 @@ final class RageShake {
         // Weak: the view's closures live inside the controller (no retain cycle);
         // the presenter keeps it alive while it is on screen.
         weak var host: UIHostingController<BugReportView>?
-        let view = BugReportView(screenshot: screenshot, available: Telemetry.isAvailable) { message, includeScreenshot in
+        let view = BugReportView(screenshot: screenshot) { message, includeScreenshot in
             let sent = Telemetry.sendFeedback(
                 message: message,
                 screenshot: includeScreenshot ? screenshot?.png : nil,

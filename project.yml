@@ -11,7 +11,7 @@ options:
 packages:
   Sentry:
     url: https://github.com/getsentry/sentry-cocoa
-    from: "8.50.0"
+    exactVersion: 8.57.3
 
 settings:
   base:
@@ -98,6 +98,8 @@ targets:
         type: folder
         buildPhase: resources
       - path: App/Web/build-info.json
+        buildPhase: resources
+      - path: App/PrivacyInfo.xcprivacy
         buildPhase: resources
     settings:
       base:
