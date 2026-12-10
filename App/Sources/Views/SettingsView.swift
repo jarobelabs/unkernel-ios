@@ -114,17 +114,18 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Send Diagnostics", isOn: $settings.sendDiagnostics)
-                        .accessibilityIdentifier("diagnostics-toggle")
-                        .onChange(of: settings.sendDiagnostics) { _, enabled in
-                            Telemetry.apply(enabled: enabled, installationID: settings.installationID)
-                        }
+                    Toggle("Share Crash Reports", isOn: $settings.shareCrashReports)
+                        .accessibilityIdentifier("crash-reports-toggle")
+                        .disabled(!Telemetry.isEnabled)
+                    Link(destination: URL(string: "https://unkernel.jarobe.dev/privacy")!) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
                 } header: {
-                    Text("Bug Reports")
+                    Text("Privacy")
                 } footer: {
-                    Text(Telemetry.isAvailable
-                         ? "Sends crash reports to the developer, and lets you shake the device to report a bug. Reports carry the app version, distribution, memory setting, device model and iOS version, and a random ID for this installation; never your name, email or terminal text."
-                         : "Bug reporting isn't available in this build.")
+                    Text(Telemetry.isEnabled
+                         ? "Shares anonymous crash reports starting at the next launch. You can shake to write a bug report and choose whether to send it."
+                         : "Crash reporting and bug reports are unavailable in this build.")
                 }
 
                 Section("About") {

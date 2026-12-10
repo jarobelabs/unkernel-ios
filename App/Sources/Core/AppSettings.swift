@@ -43,17 +43,11 @@ final class AppSettings {
         didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
     }
 
-    /// Send crash reports, and let a shake open the bug report sheet (Sentry,
-    /// App/Sources/Telemetry). Takes effect immediately. Only does anything in
-    /// builds that have a Sentry DSN (TestFlight / App Store).
-    var sendDiagnostics: Bool {
-        didSet { defaults.set(sendDiagnostics, forKey: Keys.sendDiagnostics) }
+    /// Send anonymous crash reports (App Privacy: Crash Data, not linked). Default on, so crash
+    /// reporting is opt-out. Telemetry reads it once at launch, so it applies at the next launch.
+    var shareCrashReports: Bool {
+        didSet { defaults.set(shareCrashReports, forKey: Keys.shareCrashReports) }
     }
-
-    /// A random UUID made on first launch and kept in UserDefaults: the only
-    /// user identifier sent with reports. Not derived from the device or the
-    /// user; deleting the app resets it.
-    let installationID: String
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -61,17 +55,12 @@ final class AppSettings {
         fontSize = Self.clampFontSize(stored ?? Self.defaultFontSize)
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
+        shareCrashReports = defaults.object(forKey: Keys.shareCrashReports) as? Bool
+            ?? defaults.object(forKey: Keys.legacySendDiagnostics) as? Bool ?? true
         distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
-        sendDiagnostics = defaults.object(forKey: Keys.sendDiagnostics) as? Bool ?? true
-        if let stored = defaults.string(forKey: Keys.installationID), UUID(uuidString: stored) != nil {
-            installationID = stored
-        } else {
-            installationID = UUID().uuidString
-            defaults.set(installationID, forKey: Keys.installationID)
-        }
     }
 
     static func clampFontSize(_ size: Int) -> Int {
@@ -88,7 +77,7 @@ final class AppSettings {
         static let distro = "machine.distro"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
-        static let sendDiagnostics = "telemetry.sendDiagnostics"
-        static let installationID = "telemetry.installationID"
+        static let legacySendDiagnostics = "telemetry.sendDiagnostics"
+        static let shareCrashReports = "privacy.shareCrashReports"
     }
 }

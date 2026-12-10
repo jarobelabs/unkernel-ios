@@ -7,13 +7,11 @@ import SwiftUI
 /// and the screenshot if Include Screenshot is on.
 struct BugReportView: View {
     let screenshot: RageShake.Screenshot?
-    /// False when this build has no Sentry DSN: the sheet says so and cannot send.
-    let available: Bool
     let onSend: (_ message: String, _ includeScreenshot: Bool) -> Void
     let onCancel: () -> Void
 
     @State private var message = ""
-    @State private var includeScreenshot = true
+    @State private var includeScreenshot = false
     @FocusState private var focused: Bool
 
     private var trimmed: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -21,12 +19,6 @@ struct BugReportView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if !available {
-                    Section {
-                        Text("Bug reporting isn't available in this build.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
                 Section {
                     TextField("What went wrong?", text: $message, axis: .vertical)
                         .lineLimit(4...10)
@@ -49,12 +41,12 @@ struct BugReportView: View {
                     } header: {
                         Text("Screenshot")
                     } footer: {
-                        Text("The screenshot can show what's in the terminal. Turn it off if the screen shows anything private.")
+                        Text("The screenshot can show what's in the terminal. Include it only if you want to share what is shown.")
                     }
                 }
                 Section {
                 } footer: {
-                    Text("Sent with your description: the app version and build, the distribution, the memory setting, the device model and the iOS version. No name, email or terminal text is sent, except what the screenshot shows.")
+                    Text("Sent with your description: the app version and build, the distribution, the memory setting, the device model and the iOS version. Review your description and screenshot for private information before sending.")
                 }
             }
             .navigationTitle("Report a Bug")
@@ -65,11 +57,11 @@ struct BugReportView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") { onSend(trimmed, includeScreenshot && screenshot != nil) }
-                        .disabled(!available || trimmed.isEmpty)
+                        .disabled(trimmed.isEmpty)
                         .accessibilityIdentifier("bug-report-send")
                 }
             }
-            .onAppear { focused = available }
+            .onAppear { focused = true }
         }
     }
 }

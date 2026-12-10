@@ -22,6 +22,7 @@ unsupported iOS versions.
 | Path | What |
 | --- | --- |
 | `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Telemetry/` (Sentry, shake to report), `Core/` (pure logic, unit-tested) |
+| `App/PrivacyInfo.xcprivacy` | Privacy manifest matching the App Store Connect App Privacy label |
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (4 MB), `build-info.json`, `SHA256SUMS`; plus **`debian.erofs` (78 MB, gitignored, fetched by `Scripts/fetch-distros.sh`)** |
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script), the bundled copies of `LICENSE` and `SOURCE-OFFER.md`, and the package manifests `debian-13-packages.tsv` / `alpine-3.24-packages.tsv` (written by `Scripts/gen-manifests.sh`) |
 | `LICENSE`, `NOTICE`, `SOURCE-OFFER.md` | The app's license (GPL-2.0-or-later), what's bundled under which license, and the GPL-2.0 §3(b) written offer (see Licensing) |
@@ -465,47 +466,6 @@ transport-independent for that reason. DEBUG builds accept
   version, license, source package) whose detail shows the selectable source
   URLs, parsed from the bundled TSV by `PackageManifest`.
 
-### Bug reports (shake to report)
-
-Sentry (`sentry-cocoa`, SPM, linked to the app target only) handles crash
-reports and in-app bug reports for the Sentry project `jarobe/unkernel-ios`.
-The code is in `App/Sources/Telemetry/`, and the facts sent are built by
-`Core/FeedbackContext.swift`, which is unit-tested.
-
-- **Off unless the build has a DSN.** `SENTRY_DSN` defaults to `""` in
-  `project.yml`, and Info.plist's `SentryDSN` is `$(SENTRY_DSN)`. Only the
-  publish job passes the `SENTRY_DSN` repo secret to `xcodebuild archive`.
-  Local builds and the CI test job never start the SDK. Never commit a DSN.
-- **Consent.** Settings › Bug Reports › Send Diagnostics (persisted, on by
-  default). When it is off, the SDK is closed, nothing is sent, and shaking does nothing.
-- **Shake.** `UIWindow.motionEnded` posts `.deviceDidShake`. Shake-to-undo is
-  turned off (`applicationSupportsShakeToEdit = false`), so iOS's "Undo
-  Typing" alert doesn't appear while the terminal has the keyboard. Shakes are ignored
-  while the sheet is open and within 2 s of the last one. The screenshot is
-  taken **before** the sheet opens (the key window, at most 1600 px, PNG).
-  "Report a Bug" opens over whatever is on screen, Settings included, and has
-  a required description, a screenshot thumbnail, and an **Include Screenshot**
-  toggle (on by default, with a warning that it can show terminal contents).
-  Send calls `SentrySDK.capture(feedback:)`, and the report appears under User
-  Feedback. A build without a DSN shows "Bug reporting isn't available in this
-  build."
-- **What is sent with a report:** the description; the screenshot if
-  the toggle is on; and the `unkernel` context: distro (booted and selected),
-  memory setting (`auto` or MiB), effective guest MiB, step-down, app version,
-  build number, hardware model (`iPhone15,2`, never the device name), iOS
-  version, idiom, device RAM and unkernel version. `distro`, `memory_setting`,
-  `build_number` and `device_model` are also sent as tags. The release is
-  `dev.jarobe.unkernel@<version>+<build>`, `dist` is the build number, and the environment is
-  `production` (`debug` in DEBUG builds).
-- **What is never sent:** name, email, IP address or device name
-  (`sendDefaultPii = false`; `beforeSend` also strips them). Terminal text and
-  the VM log are never sent: console and log breadcrumbs are dropped, there are
-  no network breadcrumbs or failed-request events, and no automatic
-  screenshots or view hierarchies are attached to errors. The only user identifier is a random
-  UUID made on first launch (`telemetry.installationID` in UserDefaults), so
-  reports are not linked to the user's identity (App Privacy: diagnostics
-  and crash data, not linked, not used for tracking).
-
 ### Rotation crash (TestFlight build 8) and the DEBUG bypass
 
 Build 8 aborted on an iPhone 17 Pro running iOS 27.3 after the device was
@@ -537,6 +497,52 @@ DEBUG builds only (`#if DEBUG`, absent from Release):
   and, with the network on, runs the native-socket self-test.
 - `-UKShowKeyboardBar YES` keeps the bar visible without a software keyboard.
 - `-UKStartURL` loads the page from another origin.
+
+## Privacy / crash reports
+
+The App Privacy label (scenario B) declares exactly three data types, **all not
+linked to the user and not used for tracking**: Crash Data, Other Diagnostic
+Data, and Other User Content (feedback the user chooses to send).
+`App/PrivacyInfo.xcprivacy` lists the same three (a unit test checks it), plus
+UserDefaults with reason `CA92.1`. Sentry ships its own manifest for its
+required-reason APIs. If the label changes, change the manifest, the test and
+`Telemetry.swift` together.
+
+Sentry (`sentry-cocoa`, pinned exactly in `project.yml`, core `Sentry` product
+only) is configured in `App/Sources/Telemetry/Telemetry.swift`. The decisions
+that can be tested live in `App/Sources/Core/TelemetryPolicy.swift`.
+
+| Option | Value | Why (label) |
+| --- | --- | --- |
+| DSN | `SentryDSN = $(SENTRY_DSN)` in Info.plist, empty by default | Only CI's archive step sets `SENTRY_DSN` (repository secret, project `unkernel-ios`). With no DSN the SDK never starts, so local, test and UI-test builds send nothing |
+| `sendDefaultPii` | `false` | No IP, device name or user fields |
+| user | never set from app data; `beforeSend` sets `event.user = nil` | The SDK otherwise adds an installation id as `user.id` (Device ID / Identifiers are not declared) |
+| `device_app_hash` | removed from the app context | Per-installation hash |
+| `enableAutoSessionTracking` | `false` | Release-health sessions carry an installation id (`did`) |
+| `tracesSampleRate`, auto-performance, UIViewController, user-interaction, network, file I/O, Core Data tracing | `0` / `false` | Performance Data is not declared |
+| profiling | not configured | Performance Data |
+| `sessionReplay` session / on-error rate | `0` / `0` | Replays could show terminal text |
+| `enableAppHangTracking` | `false` | Not declared |
+| `attachScreenshot`, `attachViewHierarchy` | `false` | Automatic screenshots could show terminal text |
+| `enableNetworkBreadcrumbs`, `enableCaptureFailedRequests` | `false` | No URLs (Browsing History) |
+| `enableAutoBreadcrumbTracking` | `false` | Only the app's fixed breadcrumbs: app lifecycle, memory warning, VM state (allowlisted again in `beforeBreadcrumb` and `beforeSend`) |
+| logs | off (SDK default, never enabled) | Not declared |
+| `enableCrashHandler`, `enableWatchdogTerminationTracking` | Settings › Privacy › **Share Crash Reports** (default on, applies at next launch) | Crash Data, opt-out |
+
+Nothing from the terminal (scrollback, xterm serialize output, keyboard input),
+the Log view, the data disk or `/data` is collected automatically.
+
+**Feedback.** A shake opens **Report a Bug**, including over Settings. A
+description is required. The in-memory screenshot preview can show terminal
+contents. It is attached as Other User Content only when the user selects
+**Include Screenshot** and taps **Send**. Cancel discards the draft. Feedback
+remains available with Share Crash Reports off. The report carries app and
+build versions, distro and memory settings, hardware model, OS version, and
+the other diagnostic fields defined in `FeedbackContext`. It carries no
+installation ID, name or email.
+
+**Server side.** Keep **Prevent storing of IP addresses** enabled for the
+`jarobe/unkernel-ios` Sentry project.
 
 ## Licensing
 
@@ -626,7 +632,7 @@ Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
 `SENTRY_DSN`. `SENTRY_DSN` is a repo secret holding the DSN of Sentry project
 `jarobe/unkernel-ios`, and only the archive step reads it. If it is unset,
 the build still ships, with a warning, but crash reports and shake-to-report
-are off (see "Bug reports").
+are off (see "Privacy / crash reports").
 
 The app has no App Groups or other entitlements. The ASC API cannot create app
 groups, so adding one would need a manual developer-portal step. The bundle ID

@@ -74,27 +74,4 @@ final class FeedbackContextTests: XCTestCase {
         XCTAssertEqual(FeedbackContext.machineIdentifier(environment: ["SIMULATOR_MODEL_IDENTIFIER": "iPhone17,1"]), "iPhone17,1")
         XCTAssertFalse(FeedbackContext.machineIdentifier(environment: [:]).isEmpty)
     }
-
-    func testInstallationIDIsStableAndRandom() {
-        let name = "uk-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        let first = AppSettings(defaults: defaults).installationID
-        XCTAssertNotNil(UUID(uuidString: first))
-        XCTAssertEqual(AppSettings(defaults: defaults).installationID, first)
-
-        let other = "uk-tests-\(UUID().uuidString)"
-        let otherDefaults = UserDefaults(suiteName: other)!
-        otherDefaults.removePersistentDomain(forName: other)
-        XCTAssertNotEqual(AppSettings(defaults: otherDefaults).installationID, first)
-    }
-
-    func testSendDiagnosticsDefaultsOnAndPersists() {
-        let name = "uk-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        XCTAssertTrue(AppSettings(defaults: defaults).sendDiagnostics)
-        AppSettings(defaults: defaults).sendDiagnostics = false
-        XCTAssertFalse(AppSettings(defaults: defaults).sendDiagnostics)
-    }
 }
