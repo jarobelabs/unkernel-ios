@@ -31,7 +31,7 @@ unsupported iOS versions.
 | `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS |
 | `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression) |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
-| `.github/workflows/testflight.yml` | CI: tests on every push/PR; TestFlight on push to `main` |
+| `.github/workflows/testflight.yml` | CI: tests on PRs and pushes to `main`; TestFlight on push to `main` |
 
 ## Building
 
@@ -447,7 +447,8 @@ are in `Scripts/` (Python):
 | `distribute_testflight.py` | Waits for processing and adds the build to every internal TestFlight group |
 | `test_ci_signing.py` | Unit tests (no certs, keychain or network): `python3 -m unittest discover -s Scripts -p 'test_*.py'` |
 
-- **test** (every push and PR): reclaim disk (the runner's disk is nearly full),
+- **test** (PRs and pushes to `main`; test jobs are serialised machine-wide
+  through the `mac-mini-simulator` concurrency group): reclaim disk (the runner's disk is nearly full),
   run `Scripts/fetch-distros.sh` (debian.erofs) and `xcodegen generate`, verify
   the `App/Web` checksums (which include debian.erofs), run the signing-script
   unit tests, create a per-run "Unkernel CI …" simulator, and run

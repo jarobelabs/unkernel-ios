@@ -6,7 +6,7 @@ name: Unkernel iOS CI + TestFlight
 # target it — no per-repo runner registration. Xcode is selected on the machine
 # itself, so this workflow never runs `xcode-select`; it only prints the toolchain.
 #
-#   test:    every push and pull request
+#   test:    pull requests, pushes to main, manual dispatch
 #   publish: push to main, or a manual dispatch with publish=true
 #            (provision -> archive -> export -> upload to TestFlight ->
 #            internal testers), needs: test. Same model as textvault-ios: Manual
@@ -17,7 +17,7 @@ name: Unkernel iOS CI + TestFlight
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -31,9 +31,13 @@ on:
           - "true"
 
 concurrency:
-  # One run per ref; a newer push cancels an in-flight (including publishing) run.
+  # One run per branch; a newer push cancels an in-flight (including publishing) run.
   # One runner serves the whole org, so a superseded run must not hold it.
-  group: ios-${{ github.ref }}
+  # Keyed on the branch name (head_ref for PRs, ref_name otherwise), not
+  # github.ref, so a push and a pull_request run for the same branch share one
+  # group instead of running side by side (refs/heads/x vs refs/pull/N/merge).
+  # Pushes to main resolve to ios-main.
+  group: ios-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -43,6 +47,15 @@ jobs:
   test:
     name: Test (iOS Simulator)
     runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    # One physical Mac mini hosts two runner directories, and two simulator UI
+    # test sessions at once make xctest time out "while preparing to run tests".
+    # This group serialises test jobs across all refs of this repo.
+    # Limits: concurrency groups are per repo (other repos' jobs are not
+    # serialised), and a group holds one running + one pending job, so a newer
+    # queued test job cancels an older pending one.
+    concurrency:
+      group: mac-mini-simulator
+      cancel-in-progress: false
     # The committed web build (~18 MB: kernel wasm + Alpine image) makes checkout slower.
     timeout-minutes: 30
     steps:
