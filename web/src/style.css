@@ -1,0 +1,32 @@
+@import "@xterm/xterm/css/xterm.css";
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: #0b0e14;
+  color: #d8dee9;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+#term {
+  position: absolute;
+  /* The native shell already lays the web view out inside the safe area; this
+     is a small inner margin so glyphs never touch the rounded corners. */
+  inset: 4px 6px 4px 6px;
+}
+
+.xterm .xterm-viewport {
+  background-color: transparent !important;
+  /* Momentum scrolling through the scrollback on touch. */
+  -webkit-overflow-scrolling: touch;
+}
+
+/* xterm's hidden input: keep iOS from zooming, capitalising or autocorrecting. */
+.xterm .xterm-helper-textarea {
+  font-size: 16px !important;
+}

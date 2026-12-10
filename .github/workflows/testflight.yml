@@ -1,0 +1,309 @@
+name: Unkernel iOS CI + TestFlight
+
+# Runner: the org-level self-hosted Mac mini (`patricks-mac-mini-1`), registered to
+# the jarobelabs org with labels [self-hosted, macOS, ARM64, mac-mini]. It sits in
+# the Default runner group with visibility "all", so every repo in the org can
+# target it — no per-repo runner registration. Xcode is selected on the machine
+# itself, so this workflow never runs `xcode-select`; it only prints the toolchain.
+#
+#   test:    every push and pull request
+#   publish: push to main, or a manual dispatch with publish=true
+#            (archive -> export -> upload to TestFlight), needs: test
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Archive and upload to TestFlight after tests pass
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  # One run per ref; a newer push cancels an in-flight (including publishing) run.
+  # One runner serves the whole org, so a superseded run must not hold it.
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (iOS Simulator)
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    # The committed web build (~18 MB: kernel wasm + Alpine image) makes checkout slower.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner is a persistent machine with a bounded disk. Cancelled jobs
+      # cannot run their own cleanup, so simulators and DerivedData accumulate
+      # across runs until SwiftPM/xcodebuild ENOSPC. Reclaim only artifacts this
+      # workflow created, up front, so the runner self-heals. Never fails a build.
+      - name: Reclaim disk on the self-hosted runner
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          df -h / | tail -1
+          # Parse structured output rather than human-readable simctl columns.
+          # Only this workflow's prefix, only devices already Shutdown.
+          xcrun simctl list devices --json \
+            | python3 -c '
+          import json
+          import sys
+
+          for devices in json.load(sys.stdin).get("devices", {}).values():
+              for device in devices:
+                  if (
+                      device.get("name", "").startswith("Unkernel CI ")
+                      and device.get("state") == "Shutdown"
+                  ):
+                      print(device["udid"])
+          ' \
+            | while IFS= read -r udid; do
+                [[ "$udid" =~ ^[0-9A-Fa-f-]{36}$ ]] || continue
+                xcrun simctl delete "$udid" || true
+              done
+          if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
+            find "$GITHUB_WORKSPACE/.build" -depth -delete
+          fi
+          df -h / | tail -1
+
+      - name: Show Xcode version
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      # The .xcodeproj is generated and gitignored, so CI must always regenerate.
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # App/Web is built by scripts/build-web.sh and committed, so CI needs no
+      # Node or network for it; this only checks the committed files are intact.
+      - name: Verify committed web build
+        run: cd App/Web && shasum -a 256 -c SHA256SUMS
+
+      - name: Create test simulator
+        run: |
+          set -euo pipefail
+          # Resolve the newest installed iOS runtime and the best available iPhone
+          # device type instead of hard-coding names that drift with each Xcode
+          # update on the runner.
+          runtime="$(xcrun simctl list runtimes --json | python3 -c '
+          import json
+          import sys
+
+          runtimes = [
+              r
+              for r in json.load(sys.stdin)["runtimes"]
+              if r.get("isAvailable") and r.get("platform") == "iOS"
+          ]
+          if not runtimes:
+              sys.exit("no available iOS simulator runtime on this runner")
+          newest = max(
+              runtimes,
+              key=lambda r: [int(p) for p in r["version"].split(".")],
+          )
+          print(newest["identifier"])
+          ')"
+          device_type="$(xcrun simctl list devicetypes --json | python3 -c '
+          import json
+          import sys
+
+          preferred = ("iPhone 17 Pro", "iPhone 16 Pro", "iPhone 17", "iPhone 16")
+          types = {t["name"]: t["identifier"] for t in json.load(sys.stdin)["devicetypes"]}
+          for name in preferred:
+              if name in types:
+                  print(types[name])
+                  break
+          else:
+              iphones = [n for n in types if n.startswith("iPhone")]
+              if not iphones:
+                  sys.exit("no iPhone device type on this runner")
+              print(types[sorted(iphones)[-1]])
+          ')"
+          echo "runtime=$runtime device_type=$device_type"
+          udid="$(xcrun simctl create "Unkernel CI ${GITHUB_RUN_ID}" "$device_type" "$runtime")"
+          echo "CI_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+
+      # CODE_SIGNING_ALLOWED=NO: a simulator test build neither has nor needs a
+      # provisioning profile.
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Unkernel.xcodeproj \
+            -scheme Unkernel \
+            -destination "platform=iOS Simulator,id=$CI_SIMULATOR_UDID" \
+            -derivedDataPath .build \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Delete test simulator
+        if: always()
+        continue-on-error: true
+        run: |
+          if [[ -n "${CI_SIMULATOR_UDID:-}" ]]; then
+            xcrun simctl shutdown "$CI_SIMULATOR_UDID" || true
+            xcrun simctl delete "$CI_SIMULATOR_UDID" || true
+          fi
+          if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
+            find "$GITHUB_WORKSPACE/.build" -depth -delete
+          fi
+
+  publish:
+    name: Archive and upload to TestFlight
+    needs: test
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true')
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    timeout-minutes: 60
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      # The .p8, base64-encoded (ASC_KEY_CONTENT), as checkride-ios stores it.
+      # Decoded below.
+      ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+      SIGNING_CERT_BUNDLE_BASE64: ${{ secrets.SIGNING_CERT_BUNDLE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git rev-list --count HEAD + 100 is the deterministic build number
+          # (the same scheme as checkride-ios).
+          fetch-depth: 0
+
+      - name: Show Xcode version
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Write App Store Connect API key
+        run: printf '%s' "$ASC_KEY_CONTENT" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
+
+      # REQUIRED on this runner, and deliberately NOT gated on the secret being
+      # present. The runner is a LaunchAgent whose login keychain is locked, so
+      # codesign cannot reach any identity stored there and the archive dies with
+      # "User interaction is not allowed" plus a misleading "No profiles for
+      # '<bundle-id>' were found". Skipping this step when the secret is unset was
+      # tried elsewhere: the publish then fails later with an error that points at
+      # provisioning rather than at the missing keychain. Fail here instead, where
+      # the message names the actual cause.
+      #
+      # The secret is base64 of a PEM BUNDLE, not a .p12: it holds BOTH identities
+      # (Apple Development for `xcodebuild archive`, Apple Distribution for
+      # `-exportArchive` re-signing) plus the WWDR G3 intermediate. A .p12 cannot
+      # carry two private keys — `openssl pkcs12 -export` silently keeps only the
+      # first — whereas `security import` reads every key and cert out of a PEM.
+      # Mint the bundle with scripts/mint-ci-signing-bundle.sh.
+      - name: Import CI signing identities
+        run: |
+          set -euo pipefail
+          if [[ -z "${SIGNING_CERT_BUNDLE_BASE64:-}" ]]; then
+            echo "::error::SIGNING_CERT_BUNDLE_BASE64 is not set on this repo." \
+                 "The Mac mini runner cannot sign without imported identities" \
+                 "(its login keychain is locked). Mint the bundle with" \
+                 "scripts/mint-ci-signing-bundle.sh and set the secret."
+            exit 1
+          fi
+          # Keep the keychain on the boot volume. The runner's work dir is on an
+          # external volume (/Volumes/Projects), and a keychain there cannot
+          # build a trust chain: codesign fails with errSecInternalComponent.
+          KEYCHAIN="$HOME/Library/Keychains/ci-signing-${GITHUB_RUN_ID}.keychain-db"
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          printf '%s' "$SIGNING_CERT_BUNDLE_BASE64" | base64 -d > "$RUNNER_TEMP/ci-signing.pem"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/ci-signing.pem" -k "$KEYCHAIN" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          # Without this, the imported keys keep an ACL that demands an
+          # interactive prompt -> "User interaction is not allowed" at sign time.
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN" > /dev/null
+          # Search ONLY the isolated CI keychain while signing. Leaving
+          # login.keychain in the search list lets codesign resolve to a duplicate
+          # key there whose ACL forbids non-interactive use, which fails the
+          # archive with errSecInternalComponent.
+          security default-keychain -s "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/ci-signing.pem"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          # The archive step hands this keychain to codesign explicitly (see
+          # OTHER_CODE_SIGN_FLAGS there).
+          echo "CI_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          # Fail here, naming the cause, if codesign cannot use the identity,
+          # rather than minutes later inside the archive.
+          printf 'probe' > "$RUNNER_TEMP/probe.bin"
+          DEV_ID="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Apple Development/{print $2; exit}')"
+          if ! codesign --force --sign "$DEV_ID" --keychain "$KEYCHAIN" "$RUNNER_TEMP/probe.bin"; then
+            echo "::error::codesign cannot use the imported Apple Development identity." \
+                 "If the cert is revoked, re-mint with scripts/mint-ci-signing-bundle.sh."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/probe.bin"
+
+      # --keychain: name the CI keychain to codesign directly rather than
+      # relying only on the user search list set in the import step.
+      - name: Archive (Release, cloud-signed via ASC API key)
+        run: |
+          set -euo pipefail
+          BUILD_NUMBER="$(( $(git rev-list --count HEAD) + 100 ))"
+          echo "Build number: $BUILD_NUMBER"
+          xcodebuild archive \
+            -project Unkernel.xcodeproj \
+            -scheme Unkernel \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $CI_KEYCHAIN" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      # exportOptions.plist sets destination=upload, so this both exports the ipa
+      # and delivers it to App Store Connect / TestFlight in one step.
+      - name: Export and upload to TestFlight
+        run: |
+          set -euo pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
+            -exportOptionsPlist exportOptions.plist \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Clean up
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          security default-keychain -s login.keychain || true
+          if [[ -n "${CI_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$CI_KEYCHAIN" || true
+          fi
+          security list-keychains -d user -s login.keychain || true
+          if [[ -d "$RUNNER_TEMP/DerivedData" ]]; then
+            find "$RUNNER_TEMP/DerivedData" -depth -delete
+          fi

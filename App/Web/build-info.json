@@ -1,0 +1,11 @@
+{
+  "unkernel": "0.3.0-261208-e33fa0c",
+  "unkernelTag": "v0.3.0-261208-e33fa0c",
+  "unkernelCommit": "e33fa0cd7c874eda0f3d586eb58832b14ccea7b1",
+  "unkernelSource": "https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1",
+  "unkernelRelease": "https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c",
+  "distro": "alpine",
+  "distroImage": "alpine-3.24.4-aec4c39d8fbadfdc",
+  "xterm": "6.0.0",
+  "xtermAddonFit": "0.11.0"
+}

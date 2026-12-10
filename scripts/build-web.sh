@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Builds the web bundle the app serves to its WKWebView into App/Web/.
+#
+#   scripts/build-web.sh
+#
+# Inputs, all pinned:
+#   web/package-lock.json      unkernel (SDK + kernel wasm), @xterm/xterm, @xterm/addon-fit, esbuild
+#   UNKERNEL_TAG / sums below  alpine.erofs + THIRD-PARTY.md from the matching GitHub release
+#
+# The output is committed (App/Web/, App/Resources/Licenses/), so CI and Xcode
+# never need the network or Node. Re-run this only to bump versions, then
+# commit the result. Needs Node 20+ and curl.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WEB="$ROOT/web"
+OUT="$ROOT/App/Web"
+LICENSES="$ROOT/App/Resources/Licenses"
+
+# Must match the "unkernel" version in web/package.json.
+UNKERNEL_VERSION="0.3.0-261208-e33fa0c"
+UNKERNEL_TAG="v$UNKERNEL_VERSION"
+UNKERNEL_COMMIT="e33fa0cd7c874eda0f3d586eb58832b14ccea7b1"
+RELEASE_URL="https://github.com/pithings/unkernel/releases/download/$UNKERNEL_TAG"
+
+# SHA-256 of every pinned input that is not covered by package-lock.json's integrity.
+ALPINE_SHA256="dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a"   # = distros.json
+THIRD_PARTY_SHA256="3aaf44e8680f98a5c37918f47397b3b68a5ba426b5ccce21a059b04f7cc1dab4"
+DISTROS_SHA256="554f32e33ef7ef61e9076c16dc86c3a6911f43fe7097c660376d00852fd9fcb6"
+# Checked after npm ci, as a second line of defence (the lock already pins it).
+KERNEL_SHA256="d22b3b9da315ac1ac3f4553eb3df3b9f3387d5ca4d62182189722f44e3f1085e"
+
+sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+verify() {
+  local file="$1" want="$2" got
+  got="$(sha256 "$file")"
+  if [[ "$got" != "$want" ]]; then
+    echo "error: $file: sha256 $got, expected $want" >&2
+    exit 1
+  fi
+}
+
+pkg_version="$(node -p "require('$WEB/package.json').dependencies.unkernel")"
+if [[ "$pkg_version" != "$UNKERNEL_VERSION" ]]; then
+  echo "error: web/package.json pins unkernel $pkg_version, this script $UNKERNEL_VERSION" >&2
+  exit 1
+fi
+
+echo "==> npm ci"
+(cd "$WEB" && npm ci --no-audit --no-fund)
+
+CACHE="$WEB/.cache/$UNKERNEL_TAG"
+mkdir -p "$CACHE"
+for f in alpine.erofs THIRD-PARTY.md distros.json; do
+  if [[ ! -f "$CACHE/$f" ]]; then
+    echo "==> download $f ($UNKERNEL_TAG)"
+    curl -fsSL --retry 3 -o "$CACHE/$f.part" "$RELEASE_URL/$f"
+    mv "$CACHE/$f.part" "$CACHE/$f"
+  fi
+done
+verify "$CACHE/alpine.erofs" "$ALPINE_SHA256"
+verify "$CACHE/THIRD-PARTY.md" "$THIRD_PARTY_SHA256"
+verify "$CACHE/distros.json" "$DISTROS_SHA256"
+KERNEL="$WEB/node_modules/unkernel/dist/unkernel.wasm"
+verify "$KERNEL" "$KERNEL_SHA256"
+
+echo "==> bundle"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+# ESM so the SDK's new URL("./unkernel.wasm", import.meta.url) still resolves
+# next to app.js. No minification of identifiers keeps stack traces readable;
+# whitespace is dropped. --legal-comments=linked keeps license headers in app.js.LEGAL.txt.
+(cd "$WEB" && ./node_modules/.bin/esbuild src/main.ts \
+  --bundle \
+  --format=esm \
+  --platform=browser \
+  --target=es2022,safari17 \
+  --minify-whitespace --minify-syntax \
+  --legal-comments=linked \
+  --charset=utf8 \
+  --log-level=warning \
+  --outfile="$OUT/app.js")
+cp "$WEB/src/index.html" "$OUT/index.html"
+cp "$KERNEL" "$OUT/unkernel.wasm"
+cp "$CACHE/alpine.erofs" "$OUT/alpine.erofs"
+
+echo "==> licenses"
+mkdir -p "$LICENSES"
+cp "$WEB/node_modules/unkernel/LICENSE" "$LICENSES/unkernel-LICENSE.txt"
+cp "$WEB/node_modules/unkernel/LICENSE-MIT" "$LICENSES/unkernel-LICENSE-MIT.txt"
+cp "$WEB/node_modules/@xterm/xterm/LICENSE" "$LICENSES/xterm-LICENSE.txt"
+cp "$WEB/node_modules/@xterm/addon-fit/LICENSE" "$LICENSES/xterm-addon-fit-LICENSE.txt"
+cp "$CACHE/THIRD-PARTY.md" "$LICENSES/unkernel-THIRD-PARTY.md"
+
+xterm_version="$(node -p "require('$WEB/node_modules/@xterm/xterm/package.json').version")"
+fit_version="$(node -p "require('$WEB/node_modules/@xterm/addon-fit/package.json').version")"
+cat > "$OUT/build-info.json" <<JSON
+{
+  "unkernel": "$UNKERNEL_VERSION",
+  "unkernelTag": "$UNKERNEL_TAG",
+  "unkernelCommit": "$UNKERNEL_COMMIT",
+  "unkernelSource": "https://github.com/pithings/unkernel/tree/$UNKERNEL_COMMIT",
+  "unkernelRelease": "https://github.com/pithings/unkernel/releases/tag/$UNKERNEL_TAG",
+  "distro": "alpine",
+  "distroImage": "$(node -p "require('$CACHE/distros.json').distros.find((d) => d.name === 'alpine').image")",
+  "xterm": "$xterm_version",
+  "xtermAddonFit": "$fit_version"
+}
+JSON
+
+(cd "$OUT" && shasum -a 256 $(ls | grep -v '^SHA256SUMS$' | sort) > SHA256SUMS)
+echo "==> App/Web"
+cat "$OUT/SHA256SUMS"
+du -sh "$OUT"

@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MIT
+// The page the Unkernel iOS app loads into its WKWebView: an xterm.js terminal
+// wired to an unkernel kernel (Linux compiled to WebAssembly) booting the
+// bundled Alpine image. Everything it loads is served by the app itself
+// (see App/Sources/Web/); nothing here touches the network.
+//
+// Native <-> page bridge:
+//   page -> native: window.webkit.messageHandlers.uk.postMessage({ type, ... })
+//   native -> page: window.UK.<method>(...) via callAsyncJavaScript
+import "./style.css";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { BootError, checkSupport, createKernel, type BootProgress, type KernelInstance } from "unkernel/web";
+
+type Config = {
+  /** Terminal font size in CSS px. */
+  fontSize: number;
+  /** Attach the persistent data disk (IndexedDB); false keeps every change in memory. */
+  persist: boolean;
+  /** Guest memory in MiB; 0 lets the SDK pick (autoMemoryMiB(), 512 on phones). */
+  memoryMiB: number;
+};
+
+declare global {
+  interface Window {
+    UK_CONFIG?: Partial<Config>;
+    UK: typeof api;
+    webkit?: { messageHandlers?: Record<string, { postMessage(m: unknown): void }> };
+  }
+}
+
+const config: Config = { fontSize: 14, persist: true, memoryMiB: 0, ...(window.UK_CONFIG ?? {}) };
+
+function post(message: Record<string, unknown>): void {
+  try {
+    window.webkit?.messageHandlers?.uk?.postMessage(message);
+  } catch {
+    /* not in the app (a desktop browser): the console has it below */
+  }
+  if (!window.webkit?.messageHandlers?.uk) console.log("[uk]", message);
+}
+
+const log = (line: string) => post({ type: "log", line });
+
+// --- terminal -------------------------------------------------------------------
+
+const term = new Terminal({
+  fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
+  fontSize: config.fontSize,
+  cursorBlink: true,
+  scrollback: 5000,
+  allowProposedApi: false,
+  macOptionIsMeta: true,
+  theme: {
+    background: "#0b0e14",
+    foreground: "#d8dee9",
+    cursor: "#7fdbca",
+    cursorAccent: "#0b0e14",
+    selectionBackground: "#3b4252",
+    black: "#1d2129", red: "#ef6b73", green: "#8fd18a", yellow: "#f2cc73",
+    blue: "#6cb6ff", magenta: "#c49bff", cyan: "#7fdbca", white: "#d8dee9",
+    brightBlack: "#5c6370", brightRed: "#ff8b92", brightGreen: "#a8e6a3", brightYellow: "#ffe08a",
+    brightBlue: "#8ccaff", brightMagenta: "#d7b8ff", brightCyan: "#a3f0e0", brightWhite: "#ffffff",
+  },
+});
+const fit = new FitAddon();
+term.loadAddon(fit);
+const host = document.getElementById("term")!;
+term.open(host);
+
+// iOS: no autocorrect, autocapitalisation or smart punctuation in the terminal's input.
+const textarea = host.querySelector("textarea");
+if (textarea) {
+  for (const [k, v] of Object.entries({ autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false", enterkeyhint: "send" })) {
+    textarea.setAttribute(k, v);
+  }
+}
+
+let vm: KernelInstance | null = null;
+let ctrl = false;
+
+function setCtrl(on: boolean, notify = true): void {
+  if (ctrl === on) return;
+  ctrl = on;
+  if (notify) post({ type: "ctrl", on });
+}
+
+/** Ctrl applied to one typed character: a-z and @[\]^_ map to 0x00-0x1f, ? to DEL. */
+export function ctrlChar(ch: string): string {
+  if (ch.length !== 1) return ch;
+  const c = ch.toUpperCase().charCodeAt(0);
+  if (c >= 0x40 && c <= 0x5f) return String.fromCharCode(c - 0x40);
+  if (ch === " ") return "\x00";
+  if (ch === "?") return "\x7f";
+  return ch;
+}
+
+function send(data: string | Uint8Array): void {
+  vm?.write(data);
+}
+
+term.onData((data) => {
+  if (ctrl && data.length === 1) {
+    setCtrl(false);
+    send(ctrlChar(data));
+    return;
+  }
+  send(data);
+});
+term.onBinary((data) => {
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff;
+  send(bytes);
+});
+
+function refit(): void {
+  try {
+    fit.fit();
+  } catch {
+    return;
+  }
+  vm?.resize(term.cols, term.rows);
+}
+new ResizeObserver(() => refit()).observe(host);
+refit();
+
+// --- bridge (native -> page) -------------------------------------------------------
+
+const KEYS: Record<string, [string, string?]> = {
+  // [normal, application-cursor mode]
+  esc: ["\x1b"],
+  tab: ["\t"],
+  up: ["\x1b[A", "\x1bOA"],
+  down: ["\x1b[B", "\x1bOB"],
+  right: ["\x1b[C", "\x1bOC"],
+  left: ["\x1b[D", "\x1bOD"],
+  home: ["\x1b[H", "\x1bOH"],
+  end: ["\x1b[F", "\x1bOF"],
+  pgup: ["\x1b[5~"],
+  pgdn: ["\x1b[6~"],
+};
+
+const api = {
+  /** Text from the accessory bar (|, ~, / ...): goes through the sticky Ctrl like typed text. */
+  input(text: string): void {
+    if (ctrl && text.length === 1) {
+      setCtrl(false);
+      send(ctrlChar(text));
+    } else {
+      send(text);
+    }
+  },
+  key(name: string): void {
+    const k = KEYS[name];
+    if (!k) return;
+    const app = term.modes.applicationCursorKeysMode;
+    setCtrl(false);
+    send(app && k[1] ? k[1] : k[0]);
+  },
+  setCtrl(on: boolean): void {
+    setCtrl(on, false);
+    term.focus();
+  },
+  paste(text: string): void {
+    term.paste(text);
+    term.focus();
+  },
+  selection(): string {
+    return term.getSelection();
+  },
+  screenText(): string {
+    const b = term.buffer.active;
+    const lines: string[] = [];
+    for (let y = 0; y < term.rows; y++) lines.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? "");
+    return lines.join("\n").replace(/\s+$/, "") + "\n";
+  },
+  selectAll(): void {
+    term.selectAll();
+  },
+  setFontSize(px: number): void {
+    term.options.fontSize = px;
+    refit();
+  },
+  focus(): void {
+    term.focus();
+  },
+  blur(): void {
+    term.blur();
+  },
+  /** Flush the data disk before the app reloads the page (Reboot) or goes to the background. */
+  async sync(): Promise<boolean> {
+    if (!vm) return true;
+    try {
+      await Promise.race([vm.sync(), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))]);
+      return true;
+    } catch (e) {
+      log(`[host] sync: ${(e as Error).message}`);
+      return false;
+    }
+  },
+  stats(): Record<string, unknown> {
+    if (!vm) return {};
+    try {
+      const s = vm.stats() as unknown as Record<string, unknown>;
+      return JSON.parse(JSON.stringify(s, (_k, v) => (typeof v === "bigint" ? Number(v) : v)));
+    } catch {
+      return {};
+    }
+  },
+};
+window.UK = api;
+
+// --- environment report -------------------------------------------------------------
+
+async function probeWorker(): Promise<string> {
+  if (typeof Worker !== "function") return "no Worker";
+  try {
+    const url = URL.createObjectURL(new Blob(["postMessage(typeof SharedArrayBuffer)"], { type: "text/javascript" }));
+    const w = new Worker(url);
+    const r = await Promise.race([
+      new Promise<string>((res) => (w.onmessage = (e) => res(`ok (SAB in worker: ${e.data})`))),
+      new Promise<string>((res) => (w.onerror = (e) => res(`error: ${e.message || "failed"}`))),
+      new Promise<string>((res) => setTimeout(() => res("timeout"), 2000)),
+    ]);
+    w.terminate();
+    URL.revokeObjectURL(url);
+    return r;
+  } catch (e) {
+    return `threw: ${(e as Error).message}`;
+  }
+}
+
+async function probeIdb(): Promise<string> {
+  if (typeof indexedDB === "undefined") return "unavailable";
+  return new Promise((res) => {
+    try {
+      const req = indexedDB.open("uk-probe", 1);
+      req.onsuccess = () => { req.result.close(); res("ok"); };
+      req.onerror = () => res(`error: ${req.error?.message}`);
+      setTimeout(() => res("timeout"), 2000);
+    } catch (e) {
+      res(`threw: ${(e as Error).message}`);
+    }
+  });
+}
+
+async function probeRange(): Promise<string> {
+  try {
+    const r = await fetch("alpine.erofs", { headers: { Range: "bytes=1024-1031" } });
+    const n = (await r.arrayBuffer()).byteLength;
+    return `${r.status} ${r.headers.get("content-range") ?? "(no content-range)"} ${n} bytes`;
+  } catch (e) {
+    return `threw: ${(e as Error).message}`;
+  }
+}
+
+async function environment(): Promise<Record<string, unknown>> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const wasm = typeof WebAssembly === "object" ? (WebAssembly as unknown as Record<string, unknown>) : {};
+  let storage: unknown = null;
+  try {
+    const est = await navigator.storage?.estimate?.();
+    storage = est ? { quotaMiB: Math.round((est.quota ?? 0) / 1048576), usageMiB: Math.round((est.usage ?? 0) / 1048576) } : null;
+  } catch { /* none */ }
+  let persisted: boolean | null = null;
+  try { persisted = (await navigator.storage?.persist?.()) ?? null; } catch { /* none */ }
+  return {
+    href: location.href,
+    userAgent: navigator.userAgent,
+    isSecureContext: g.isSecureContext,
+    crossOriginIsolated: g.crossOriginIsolated,
+    SharedArrayBuffer: typeof SharedArrayBuffer,
+    AtomicsWaitAsync: typeof (Atomics as unknown as Record<string, unknown>).waitAsync,
+    WebAssemblySuspending: typeof wasm.Suspending,
+    WebAssemblyPromising: typeof wasm.promising,
+    compileStreaming: typeof wasm.compileStreaming,
+    worker: await probeWorker(),
+    indexedDB: await probeIdb(),
+    opfs: typeof navigator.storage?.getDirectory,
+    range: await probeRange(),
+    storage,
+    persisted,
+    deviceMemory: (navigator as unknown as Record<string, unknown>).deviceMemory ?? null,
+    hardwareConcurrency: navigator.hardwareConcurrency,
+  };
+}
+
+// --- boot ------------------------------------------------------------------------------
+
+const DIM = "\x1b[2m", OFF = "\x1b[0m";
+
+function stage(name: string, detail?: string, progress?: number): void {
+  post({ type: "stage", stage: name, detail: detail ?? null, progress: progress ?? null });
+}
+
+function onProgress(p: BootProgress): void {
+  switch (p.stage) {
+    case "download":
+      stage("download", `Loading the ${p.what}`, p.total ? p.loaded / p.total : undefined);
+      break;
+    case "compile":
+      stage("compile", "Compiling the kernel");
+      break;
+    case "compiled":
+      log(`[host] compiled in ${p.ms} ms (memory64: ${p.memory64})`);
+      break;
+    case "memory":
+      stage("memory", "Allocating memory");
+      break;
+    case "instantiate":
+      stage("instantiate", "Starting the kernel");
+      break;
+    case "start":
+      stage("start", "Booting Linux");
+      break;
+    default:
+      break;
+  }
+}
+
+async function boot(): Promise<void> {
+  stage("check", "Checking WebAssembly support");
+  const env = await environment();
+  post({ type: "environment", env });
+
+  const support = await checkSupport();
+  post({ type: "support", ok: support.ok, problems: support.problems, jspi: support.jspi, memory64: support.memory64 });
+  if (!support.ok) return;
+
+  const t0 = performance.now();
+  try {
+    vm = await createKernel({
+      // Both served by the app from its bundle (App/Web/).
+      kernel: new URL("unkernel.wasm", location.href).href,
+      distro: new URL("alpine.erofs", location.href).href,
+      // The persistent /data disk, in IndexedDB (the SDK falls back to memory if it cannot open it).
+      disks: config.persist ? [{ kind: "data", template: "bundled" }] : [],
+      // One CPU on this thread: SMP needs a worker plus cross-origin isolation, and worker mode is experimental.
+      cpus: 1,
+      ...(config.memoryMiB > 0 ? { memoryMiB: config.memoryMiB } : {}),
+      consoleSize: { cols: term.cols, rows: term.rows },
+      onProgress,
+      log: (line: string) => log(line),
+      onDiskError: (index, error) => post({ type: "diskError", index, message: String((error as Error)?.message ?? error) }),
+    });
+  } catch (e) {
+    const err = e as Error;
+    const kind = e instanceof BootError ? ` (${(e as BootError & { stage?: string }).stage ?? "boot"})` : "";
+    post({ type: "error", message: `${err.message}${kind}` });
+    term.write(`\r\n\x1b[31mBoot failed: ${err.message}${OFF}\r\n`);
+    return;
+  }
+
+  vm.onOutput((bytes) => term.write(bytes));
+  refit();
+  const stats = api.stats();
+  post({ type: "running", ms: Math.round(performance.now() - t0), stats });
+  term.focus();
+
+  const result = await vm.exited;
+  const r = result as unknown as { code?: number; kind?: string; reason?: string };
+  term.write(`\r\n${DIM}[machine ${r.kind ?? "stopped"}${r.code !== undefined ? `, code ${r.code}` : ""}]${OFF}\r\n`);
+  post({ type: "exited", code: r.code ?? null, kind: r.kind ?? null, reason: r.reason ?? null });
+  vm = null;
+}
+
+window.addEventListener("error", (e) => post({ type: "log", line: `[page] error: ${e.message}` }));
+window.addEventListener("unhandledrejection", (e) => post({ type: "log", line: `[page] unhandled: ${String((e.reason as Error)?.message ?? e.reason)}` }));
+
+post({ type: "loaded" });
+void boot();

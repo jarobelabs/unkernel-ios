@@ -1,0 +1,15 @@
+{
+  "name": "unkernel-ios-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "unkernel": "0.3.0-261208-e33fa0c"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

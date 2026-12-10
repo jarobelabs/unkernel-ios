@@ -1,0 +1,10 @@
+.build/
+.build-*/
+build/
+.swiftpm/
+Package.resolved
+Unkernel.xcodeproj/
+DerivedData/
+.DS_Store
+web/node_modules/
+web/.cache/
