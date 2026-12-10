@@ -298,6 +298,11 @@ jobs:
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           echo "Build number: $BUILD_NUMBER"
+          # Several runners share this macOS user, so another repo's job can
+          # rewrite the user keychain search list mid-run ("no identity found" /
+          # errSecInternalComponent). Re-assert ours right before signing.
+          security list-keychains -d user -s "$CI_SIGNING_KEYCHAIN"
+          security default-keychain -s "$CI_SIGNING_KEYCHAIN"
           xcodebuild archive \
             -project Unkernel.xcodeproj \
             -scheme Unkernel \
@@ -307,6 +312,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             DEVELOPMENT_TEAM=93ULHT2WRG \
+            OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
@@ -318,14 +324,32 @@ jobs:
       - name: Export and upload to TestFlight
         run: |
           set -euo pipefail
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/exportOptions.plist" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          for attempt in 1 2 3; do
+            # Several runners share this macOS user, so another repo's job can
+            # rewrite the user keychain search list mid-run ("no identity found" /
+            # errSecInternalComponent). Re-assert ours right before signing.
+            security list-keychains -d user -s "$CI_SIGNING_KEYCHAIN"
+            security default-keychain -s "$CI_SIGNING_KEYCHAIN"
+            rm -rf "$RUNNER_TEMP/export"
+            set +e
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/exportOptions.plist" \
+              -exportPath "$RUNNER_TEMP/export" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/export.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            [[ $status -eq 0 ]] && exit 0
+            # Retry only keychain races; anything else (missing ASC app record,
+            # rejected upload) fails immediately.
+            grep -q -E "errSecInternalComponent|no identity found|unable to build chain" "$RUNNER_TEMP/export.log" || exit $status
+            echo "::warning::export hit a keychain race (attempt $attempt); retrying"
+            sleep 10
+          done
+          exit 1
 
       # The upload already succeeded; waiting on processing or a group quirk
       # must not mark the publish failed.
@@ -348,8 +372,19 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ci-signing.p12"
-          security default-keychain -s login.keychain || true
-          security list-keychains -d user -s login.keychain || true
+          # Drop only our keychain from the shared search list; other runners'
+          # jobs on this macOS user may still be signing with theirs.
+          KC="$RUNNER_TEMP/ci-signing.keychain-db"
+          REST=()
+          while IFS= read -r k; do
+            k="$(echo "$k" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            [[ -n "$k" && "$k" != *"$KC"* ]] && REST+=("$k")
+          done < <(security list-keychains -d user)
+          [[ ${#REST[@]} -eq 0 ]] && REST=(login.keychain)
+          security list-keychains -d user -s "${REST[@]}" || true
+          if security default-keychain -d user | grep -qF "$KC"; then
+            security default-keychain -s login.keychain || true
+          fi
           security delete-keychain "$RUNNER_TEMP/ci-signing.keychain-db" 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/ascenv"
           if [[ -d "$RUNNER_TEMP/DerivedData" ]]; then
