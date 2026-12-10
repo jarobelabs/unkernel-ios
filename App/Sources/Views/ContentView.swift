@@ -47,6 +47,9 @@ struct ContentView: View {
             }
         }
         .onAppear { vm.startIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: .bugReportSent)) { _ in
+            show("Thanks, report sent")
+        }
     }
 
     @ToolbarContentBuilder

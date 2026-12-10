@@ -313,11 +313,19 @@ jobs:
       - name: Probe CI signing keychain
         run: Scripts/ci_keychain.sh probe
 
+      # SENTRY_DSN (repo secret, Sentry project jarobe/unkernel-ios) turns on
+      # crash reports and shake-to-report in the TestFlight build. Unset = the
+      # build ships with reporting off; the test job never has it.
       - name: Archive (Release, Apple Distribution)
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
         run: |
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           echo "Build number: $BUILD_NUMBER"
+          if [[ -z "${SENTRY_DSN:-}" ]]; then
+            echo "::warning::SENTRY_DSN is not set: this build ships with crash reports and shake-to-report off."
+          fi
           for attempt in 1 2 3; do
             Scripts/ci_keychain.sh assert
             rm -rf "$RUNNER_TEMP/Unkernel.xcarchive"
@@ -330,6 +338,7 @@ jobs:
               -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              SENTRY_DSN="${SENTRY_DSN:-}" \
               DEVELOPMENT_TEAM=93ULHT2WRG \
               OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
               -allowProvisioningUpdates \
