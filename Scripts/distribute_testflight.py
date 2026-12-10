@@ -190,7 +190,12 @@ def ensure_tester(
     group_name = group.get("attributes", {}).get("name", group_id)
     found = client.request(
         "GET",
-        query_path("/v1/betaTesters", {"filter[email]": email, "limit": 1}),
+        query_path(
+            "/v1/betaTesters",
+            # Tester records are per app: the same email has one record for each
+            # app it tests, so scope the lookup to this app.
+            {"filter[email]": email, "filter[apps]": app_id, "limit": 1},
+        ),
     ).get("data", [])
     if found:
         tester_id = found[0]["id"]
