@@ -23,6 +23,39 @@ final class SettingsAndKeysTests: XCTestCase {
         XCTAssertEqual(AppSettings(defaults: defaults).fontSize, AppSettings.fontSizeRange.upperBound)
     }
 
+    func testDefaultFontSizeIs11() {
+        XCTAssertEqual(AppSettings.defaultFontSize, 11)
+        XCTAssertEqual(AppSettings(defaults: freshDefaults()).fontSize, 11)
+    }
+
+    func testStoredFontSizeIsKept() {
+        // 14 was the previous default: a user who saved it keeps it.
+        for size in [14, 18] {
+            let defaults = freshDefaults()
+            defaults.set(size, forKey: "terminal.fontSize")
+            XCTAssertEqual(AppSettings(defaults: defaults).fontSize, size)
+        }
+    }
+
+    func testFontSizeStepsFromDefaultAndPersists() {
+        let defaults = freshDefaults()
+        let settings = AppSettings(defaults: defaults)
+        settings.increaseFontSize()
+        XCTAssertEqual(settings.fontSize, 12)
+        XCTAssertEqual(AppSettings(defaults: defaults).fontSize, 12)
+        settings.decreaseFontSize()
+        settings.decreaseFontSize()
+        XCTAssertEqual(settings.fontSize, 10)
+        XCTAssertEqual(AppSettings(defaults: defaults).fontSize, 10)
+    }
+
+    func testInitDoesNotPersistDefaultFontSize() {
+        // Only an explicit choice is stored, so a future default change still reaches users who never picked one.
+        let defaults = freshDefaults()
+        _ = AppSettings(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "terminal.fontSize"))
+    }
+
     func testPersistDataDefaultsOn() {
         let defaults = freshDefaults()
         XCTAssertTrue(AppSettings(defaults: defaults).persistData)

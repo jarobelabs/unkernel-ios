@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class AppSettings {
     static let fontSizeRange = 9...28
-    static let defaultFontSize = 14
+    static let defaultFontSize = 11
 
     private let defaults: UserDefaults
 
