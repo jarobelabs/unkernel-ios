@@ -28,6 +28,20 @@ final class VMController: NSObject {
     private(set) var memoryMiB: Int?
     private(set) var dataDiskNote: String?
     private(set) var logLines: [String] = []
+    /// The distro this boot uses, and why if it is not the one chosen in Settings.
+    private(set) var bootDistro: Distro?
+    private(set) var distroNote: String?
+    /// The running image's id (e.g. debian-13.7-…), from build-info.json.
+    private(set) var bootImage: String?
+    /// Whether this boot has a network (Settings applies at the next boot).
+    private(set) var bootNetwork = false
+    /// DEBUG -UKForceTerminal: terminal-only mode without a kernel.
+    private(set) var forcedTerminal = false
+
+    /// The guest's sockets (web/src/nativenet.ts ⇄ NativeNetwork).
+    let network = NativeNetwork()
+    /// The view the terminal and keyboard bar live in.
+    @ObservationIgnored private(set) var hostView: TerminalHostView!
 
     @ObservationIgnored let settings: AppSettings
     @ObservationIgnored private(set) var webView: TerminalWebView!
@@ -59,11 +73,41 @@ final class VMController: NSObject {
         #if DEBUG
         webView.isInspectable = true
         #endif
-        webView.accessoryBar.onKey = { [weak self] key in self?.send(key) }
-        webView.accessoryBar.onPaste = { [weak self] in self?.paste() }
-        webView.accessoryBar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         webView.onShortcut = { [weak self] shortcut in self?.handle(shortcut) }
         self.webView = webView
+
+        let host = TerminalHostView(webView: webView)
+        host.bar.onKey = { [weak self] key in self?.send(key) }
+        host.bar.onPaste = { [weak self] in self?.paste() }
+        host.bar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
+        host.onSettledResize = { [weak self] in self?.refitPage() }
+        #if DEBUG
+        host.forceBarVisible = Self.debugFlag("UKShowKeyboardBar")
+        #endif
+        hostView = host
+
+        network.sendEvent = { [weak self] id, kind, payload in
+            self?.callPageInOrder("window.UKNet?.event(id, kind, payload)", ["id": id, "kind": kind, "payload": payload])
+        }
+        network.sendLookup = { [weak self] req, addresses, code in
+            self?.callPageInOrder("window.UKNet?.resolved(req, addresses, code)", ["req": req, "addresses": addresses, "code": code])
+        }
+    }
+
+    #if DEBUG
+    /// A DEBUG-only launch argument such as `-UKForceTerminal YES`.
+    static func debugFlag(_ name: String) -> Bool {
+        UserDefaults.standard.bool(forKey: name)
+    }
+    #endif
+
+    /// Whether the page should show the terminal even without JSPI (DEBUG builds only).
+    private static var forceTerminal: Bool {
+        #if DEBUG
+        return debugFlag("UKForceTerminal")
+        #else
+        return false
+        #endif
     }
 
     // MARK: - Lifecycle
@@ -102,10 +146,12 @@ final class VMController: NSObject {
     }
 
     private func load() {
+        network.reset()
         phase = .starting
         ctrlActive = false
-        webView.accessoryBar.setControlActive(false)
+        hostView.bar.setControlActive(false)
         bootMilliseconds = nil
+        bootImage = nil
         installConfigScript()
         webView.load(URLRequest(url: Self.startURL))
     }
@@ -121,10 +167,22 @@ final class VMController: NSObject {
 
     /// window.UK_CONFIG, read by the page at load (web/src/main.ts).
     private func installConfigScript() {
+        let root = AppSchemeHandler.bundledWebRoot
+        let resolved = Distro.resolve(preferred: settings.distro) {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0.fileName).path)
+        }
+        bootDistro = resolved?.distro
+        distroNote = resolved.map { $0.fellBack ? "\(settings.distro.displayName) is not in this build (\(settings.distro.fileName) missing; run Scripts/fetch-distros.sh); booting \($0.distro.displayName)." : nil } ?? "No distro image in the app bundle."
+        if let note = distroNote { appendLog("[app] \(note)") }
+        bootNetwork = settings.networkEnabled
+        forcedTerminal = false
         let config: [String: Any] = [
             "fontSize": settings.fontSize,
             "persist": settings.persistData,
             "memoryMiB": 0,
+            "distro": (resolved?.distro ?? .alpine).rawValue,
+            "network": settings.networkEnabled,
+            "forceTerminal": Self.forceTerminal,
         ]
         let json = (try? JSONSerialization.data(withJSONObject: config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let controller = webView.configuration.userContentController
@@ -148,7 +206,7 @@ final class VMController: NSObject {
 
     func setControl(_ on: Bool) {
         ctrlActive = on
-        webView.accessoryBar.setControlActive(on)
+        hostView.bar.setControlActive(on)
         Task { await runPage("window.UK?.setCtrl(on)", arguments: ["on": on]) }
     }
 
@@ -186,6 +244,11 @@ final class VMController: NSObject {
         webView.endEditing(true)
     }
 
+    /// After rotation / keyboard / split-view changes have settled.
+    func refitPage() {
+        Task { await runPage("window.UK?.refit?.()") }
+    }
+
     func applyFontSize() {
         Task { await runPage("window.UK?.setFontSize(px)", arguments: ["px": settings.fontSize]) }
     }
@@ -200,6 +263,13 @@ final class VMController: NSObject {
     }
 
     // MARK: - Page bridge
+
+    /// Calls the page synchronously from the main thread, so successive calls
+    /// (a connection's data chunks) reach it in order; no result.
+    private func callPageInOrder(_ body: String, _ arguments: [String: (any Sendable)?]) {
+        let args = arguments.mapValues { $0.map { $0 as Any } ?? NSNull() }
+        webView.callAsyncJavaScript(body, arguments: args, in: nil, in: .page, completionHandler: nil)
+    }
 
     private func runPage(_ body: String, arguments: [String: any Sendable] = [:]) async {
         _ = await callPage(body, arguments: arguments)
@@ -218,6 +288,8 @@ final class VMController: NSObject {
     fileprivate func receive(_ body: Any) {
         guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
         switch type {
+        case "net":
+            network.handle(message)
         case "loaded":
             phase = .booting(detail: "Starting", progress: nil)
         case "stage":
@@ -236,14 +308,17 @@ final class VMController: NSObject {
             let problems = message["problems"] as? [String] ?? []
             log.notice("checkSupport ok=\(ok) problems=\(problems.joined(separator: "; "), privacy: .public)")
             appendLog("[support] ok=\(ok) jspi=\(Self.describe(message["jspi"])) memory64=\(Self.describe(message["memory64"])) \(problems.joined(separator: "; "))")
-            if !ok { phase = .unsupported(problems: problems) }
+            let forced = message["forced"] as? Bool ?? false
+            if !ok, !forced { phase = .unsupported(problems: problems) }
+            if forced { forcedTerminal = true }
         case "running":
             bootMilliseconds = message["ms"] as? Int
             if let stats = message["stats"] as? [String: Any] {
                 memoryMiB = (stats["memoryMiB"] as? Int) ?? (stats["memory"] as? [String: Any])?["mib"] as? Int
             }
+            bootImage = bootDistro.flatMap { BuildInfo.load(from: AppSchemeHandler.bundledWebRoot).image(of: $0) }
             phase = .running
-            appendLog("[app] running after \(bootMilliseconds ?? 0) ms")
+            appendLog("[app] running \(bootDistro?.rawValue ?? "?") after \(bootMilliseconds ?? 0) ms, network \(bootNetwork ? "on" : "off")")
         case "exited":
             let kind = message["kind"] as? String
             let code = message["code"] as? Int
@@ -260,7 +335,7 @@ final class VMController: NSObject {
         case "ctrl":
             let on = message["on"] as? Bool ?? false
             ctrlActive = on
-            webView.accessoryBar.setControlActive(on)
+            hostView.bar.setControlActive(on)
         case "diskError":
             let text = message["message"] as? String ?? ""
             dataDiskNote = "Saving failed: \(text)"
@@ -323,6 +398,7 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        network.reset()
         appendLog("[app] web content process terminated")
         phase = .failed(message: "iOS stopped the virtual machine, most likely because it used too much memory.")
     }

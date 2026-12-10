@@ -19,19 +19,53 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Distribution", value: info.distroDisplayName)
+                    Picker("Linux Distribution", selection: $settings.distro) {
+                        ForEach(Distro.allCases) { distro in
+                            Text(distro == .default ? "\(distro.displayName) (default)" : distro.displayName)
+                                .tag(distro)
+                        }
+                    }
+                    .accessibilityIdentifier("distro-picker")
+                    if let running = vm.bootDistro {
+                        LabeledContent("Running", value: vm.bootImage.map { "\(running.displayName) · \($0)" } ?? running.displayName)
+                    }
+                    if let note = vm.distroNote {
+                        Text(note).font(.footnote).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("Distribution")
+                } footer: {
+                    Text("Applies at the next restart. Each distribution keeps its own changes on the persistent disk (/data/distros/<name>/), so switching back finds them again.")
+                }
+
+                Section {
+                    Toggle("Network", isOn: $settings.networkEnabled)
+                        .accessibilityIdentifier("network-toggle")
+                    LabeledContent("This Boot", value: vm.bootNetwork ? "On" : "Off (offline)")
+                    if vm.bootNetwork {
+                        let stats = vm.network.stats
+                        LabeledContent("Connections", value: "\(stats.active) open · \(stats.opened) total · \(stats.failed) failed")
+                        LabeledContent("Traffic", value: "↓ \(Self.bytes(stats.bytesIn)) · ↑ \(Self.bytes(stats.bytesOut))")
+                        LabeledContent("DNS Lookups", value: "\(stats.lookups)")
+                    }
+                } header: {
+                    Text("Network")
+                } footer: {
+                    Text("Real internet access from the guest via this device's connection. Packages you install run inside the virtual machine. Applies at the next restart; turn it off to keep the machine offline.")
+                }
+
+                Section {
                     LabeledContent("Kernel", value: "unkernel \(info.unkernel)")
                     LabeledContent("CPUs", value: "1")
                     if let mib = vm.memoryMiB {
                         LabeledContent("Memory", value: "\(mib) MiB")
                     }
-                    LabeledContent("Network", value: "Off (offline)")
                     Toggle("Keep Changes in /data", isOn: $settings.persistData)
                     Button("Erase Saved Data…", role: .destructive) { confirmErase = true }
                 } header: {
                     Text("Machine")
                 } footer: {
-                    Text("The machine has no network connection: everything runs on this device. With Keep Changes on, the root file system's changes and /data are saved in the app's storage and survive restarts; the setting applies at the next restart.")
+                    Text("With Keep Changes on, the root file system's changes and /data are saved in the app's storage and survive restarts; the setting applies at the next restart.")
                 }
 
                 Section("Diagnostics") {
@@ -92,6 +126,10 @@ struct SettingsView: View {
             ("Storage", "storage"),
         ]
         return wanted.compactMap { label, key in env[key].map { (label, $0) } }
+    }
+
+    static func bytes(_ n: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .binary)
     }
 
     private var appVersion: String {

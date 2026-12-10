@@ -65,8 +65,10 @@ KERNEL="$WEB/node_modules/unkernel/dist/unkernel.wasm"
 verify "$KERNEL" "$KERNEL_SHA256"
 
 echo "==> bundle"
-rm -rf "$OUT"
+# Everything in App/Web is regenerated except debian.erofs (78 MB, not in git:
+# Scripts/fetch-distros.sh downloads and verifies it).
 mkdir -p "$OUT"
+find "$OUT" -mindepth 1 ! -name debian.erofs -delete
 # ESM so the SDK's new URL("./unkernel.wasm", import.meta.url) still resolves
 # next to app.js. No minification of identifiers keeps stack traces readable;
 # whitespace is dropped. --legal-comments=linked keeps license headers in app.js.LEGAL.txt.
@@ -83,6 +85,9 @@ mkdir -p "$OUT"
 cp "$WEB/src/index.html" "$OUT/index.html"
 cp "$KERNEL" "$OUT/unkernel.wasm"
 cp "$CACHE/alpine.erofs" "$OUT/alpine.erofs"
+
+echo "==> distros (Scripts/fetch-distros.sh)"
+"$ROOT/Scripts/fetch-distros.sh"
 
 echo "==> licenses"
 mkdir -p "$LICENSES"
@@ -101,13 +106,18 @@ cat > "$OUT/build-info.json" <<JSON
   "unkernelCommit": "$UNKERNEL_COMMIT",
   "unkernelSource": "https://github.com/pithings/unkernel/tree/$UNKERNEL_COMMIT",
   "unkernelRelease": "https://github.com/pithings/unkernel/releases/tag/$UNKERNEL_TAG",
-  "distro": "alpine",
-  "distroImage": "$(node -p "require('$CACHE/distros.json').distros.find((d) => d.name === 'alpine').image")",
+  "distro": "debian",
+  "distroImage": "$(node -p "require('$CACHE/distros.json').distros.find((d) => d.name === 'debian').image")",
+  "distros": $(node -e "
+    const d = require('$CACHE/distros.json').distros;
+    process.stdout.write(JSON.stringify(d.map(({ name, file, size, sha256, image }) => ({ name, file, size, sha256, image }))));
+  "),
   "xterm": "$xterm_version",
   "xtermAddonFit": "$fit_version"
 }
 JSON
 
+# Covers debian.erofs too: CI runs Scripts/fetch-distros.sh before checking this.
 (cd "$OUT" && shasum -a 256 $(ls | grep -v '^SHA256SUMS$' | sort) > SHA256SUMS)
 echo "==> App/Web"
 cat "$OUT/SHA256SUMS"

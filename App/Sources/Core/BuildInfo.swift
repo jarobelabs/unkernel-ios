@@ -12,12 +12,26 @@ struct BuildInfo: Decodable, Sendable {
     var distroImage: String
     var xterm: String
     var xtermAddonFit: String
+    /// Every distro the release offers (from its distros.json); the bundle holds their images.
+    var distros: [DistroEntry]?
+
+    struct DistroEntry: Decodable, Sendable {
+        var name: String
+        var file: String
+        var size: Int
+        var sha256: String
+        var image: String
+    }
+
+    func image(of distro: Distro) -> String? {
+        distros?.first { $0.name == distro.rawValue }?.image
+    }
 
     static let fallback = BuildInfo(
         unkernel: "unknown", unkernelTag: "unknown", unkernelCommit: "unknown",
         unkernelSource: "https://github.com/pithings/unkernel",
         unkernelRelease: "https://github.com/pithings/unkernel/releases",
-        distro: "alpine", distroImage: "alpine", xterm: "unknown", xtermAddonFit: "unknown"
+        distro: "debian", distroImage: "debian", xterm: "unknown", xtermAddonFit: "unknown", distros: nil
     )
 
     static func load(from webRoot: URL) -> BuildInfo {

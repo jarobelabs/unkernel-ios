@@ -66,7 +66,7 @@ struct BootOverlay: View {
             Image(systemName: "terminal")
                 .font(.system(size: 30, weight: .medium))
                 .foregroundStyle(Theme.accent)
-            Text("Booting Linux")
+            Text(vm.bootDistro.map { "Booting \($0.displayName)" } ?? "Booting Linux")
                 .font(.headline)
             if let progress {
                 ProgressView(value: progress)

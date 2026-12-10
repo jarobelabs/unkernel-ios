@@ -18,11 +18,23 @@ final class AppSettings {
         didSet { defaults.set(persistData, forKey: Keys.persistData) }
     }
 
+    /// Give the guest real network access through this device. Default on, like unkernel.dev. Applies at the next boot.
+    var networkEnabled: Bool {
+        didSet { defaults.set(networkEnabled, forKey: Keys.network) }
+    }
+
+    /// The distribution to boot. Applies at the next boot.
+    var distro: Distro {
+        didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.object(forKey: Keys.fontSize) as? Int
         fontSize = Self.clampFontSize(stored ?? Self.defaultFontSize)
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
+        networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
+        distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
     }
 
     static func clampFontSize(_ size: Int) -> Int {
@@ -35,5 +47,7 @@ final class AppSettings {
     private enum Keys {
         static let fontSize = "terminal.fontSize"
         static let persistData = "machine.persistData"
+        static let network = "machine.network"
+        static let distro = "machine.distro"
     }
 }

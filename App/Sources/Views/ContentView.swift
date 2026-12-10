@@ -14,7 +14,7 @@ struct ContentView: View {
                 if case let .unsupported(problems) = vm.phase {
                     UnsupportedView(problems: problems, showSettings: $showSettings)
                 } else {
-                    TerminalContainer(webView: vm.webView)
+                    TerminalContainer(hostView: vm.hostView)
                         .ignoresSafeArea(.keyboard)
                         .onAppear { vm.startIfNeeded() }
                     BootOverlay()
@@ -113,27 +113,16 @@ struct ContentView: View {
     }
 }
 
-/// Hosts the controller's web view; the view is created once and reused.
+/// Hosts the controller's TerminalHostView (web view + keyboard bar); created once and reused.
+/// The host pins itself to its keyboardLayoutGuide, so SwiftUI's own keyboard
+/// avoidance is turned off for it (`.ignoresSafeArea(.keyboard)`).
 struct TerminalContainer: UIViewRepresentable {
-    let webView: TerminalWebView
+    let hostView: TerminalHostView
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.backgroundColor = Theme.terminalBackgroundUI
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        webView.removeFromSuperview()
-        container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
-            // The keyboard layout guide follows the software keyboard (and its
-            // accessory bar), so the terminal always ends just above it.
-            webView.bottomAnchor.constraint(equalTo: container.keyboardLayoutGuide.topAnchor),
-        ])
-        container.keyboardLayoutGuide.usesBottomSafeArea = true
-        return container
+    func makeUIView(context: Context) -> TerminalHostView {
+        hostView.removeFromSuperview()
+        return hostView
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func updateUIView(_ uiView: TerminalHostView, context: Context) {}
 }

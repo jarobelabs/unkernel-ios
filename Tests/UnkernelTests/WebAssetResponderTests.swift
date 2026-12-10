@@ -107,6 +107,6 @@ final class WebAssetResponderTests: XCTestCase {
         }
         let info = BuildInfo.load(from: web)
         XCTAssertNotEqual(info.unkernel, "unknown")
-        XCTAssertEqual(info.distroDisplayName.hasPrefix("Alpine"), true)
+        XCTAssertEqual(info.distroDisplayName.hasPrefix("Debian"), true)
     }
 }

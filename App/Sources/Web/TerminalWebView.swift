@@ -1,18 +1,11 @@
-import ObjectiveC
 import UIKit
 import WebKit
 
-/// The WKWebView that shows the terminal. Two things beyond a plain web view:
-///
-/// - The software keyboard's accessory bar is ours (Esc, Tab, Ctrl, arrows,
-///   symbols), not WebKit's form bar (‹ › Done). WebKit asks its private
-///   content view, the first responder, for `inputAccessoryView`, so the
-///   content view's class is swapped at runtime for a subclass that answers
-///   with `accessoryBar`.
-/// - Hardware-keyboard shortcuts for the app (font size, Esc on ⌘.).
+/// The WKWebView that shows the terminal, plus the app's hardware-keyboard
+/// shortcuts (font size, Esc on ⌘.). No private WebKit API: the keyboard
+/// accessory bar is a sibling view in our own hierarchy (TerminalHostView),
+/// not WebKit's inputAccessoryView.
 final class TerminalWebView: WKWebView {
-    let accessoryBar = KeyboardAccessoryBar()
-
     /// Called for the app's hardware-keyboard shortcuts.
     var onShortcut: ((Shortcut) -> Void)?
 
@@ -33,69 +26,26 @@ final class TerminalWebView: WKWebView {
         scrollView.keyboardDismissMode = .none
         allowsLinkPreview = false
         allowsBackForwardNavigationGestures = false
+        accessibilityIdentifier = "terminal"
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        installAccessoryBar()
-    }
-
-    // MARK: - Keyboard accessory
-
-    /// Swaps WebKit's content view for a runtime subclass whose
-    /// `inputAccessoryView` is `accessoryBar`. Idempotent.
-    func installAccessoryBar() {
-        guard let content = scrollView.subviews.first(where: { NSStringFromClass(type(of: $0)).hasPrefix("WKContent") }),
-              let base: AnyClass = object_getClass(content)
-        else { return }
-        let baseName = NSStringFromClass(base)
-        if baseName.hasSuffix(Self.subclassSuffix) { return }
-        guard let subclass = Self.accessorySubclass(of: base, named: baseName + Self.subclassSuffix) else { return }
-        object_setClass(content, subclass)
-        content.reloadInputViews()
-    }
-
-    private static let subclassSuffix = "_UnkernelAccessory"
-
-    private static func accessorySubclass(of base: AnyClass, named name: String) -> AnyClass? {
-        if let existing = NSClassFromString(name) { return existing }
-        guard let subclass = objc_allocateClassPair(base, name, 0) else { return nil }
-        let selector = #selector(getter: UIResponder.inputAccessoryView)
-        guard let method = class_getInstanceMethod(UIResponder.self, selector) else { return nil }
-        let block: @convention(block) (UIView) -> UIView? = { view in
-            var node: UIView? = view.superview
-            while let current = node {
-                if let web = current as? TerminalWebView { return web.accessoryBar }
-                node = current.superview
-            }
-            return nil
-        }
-        class_addMethod(subclass, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
-        objc_registerClassPair(subclass)
-        return subclass
-    }
-
-    // MARK: - Hardware keyboard
-
     override var keyCommands: [UIKeyCommand]? {
-        let commands: [(String, UIKeyModifierFlags, String, Selector)] = [
-            ("+", .command, "Bigger Text", #selector(fontBigger)),
-            ("=", .command, "Bigger Text", #selector(fontBigger)),
-            ("-", .command, "Smaller Text", #selector(fontSmaller)),
-            ("0", .command, "Default Text Size", #selector(fontReset)),
-            (".", .command, "Send Escape", #selector(sendEscape)),
+        let commands: [(String, String, Selector, Bool)] = [
+            ("+", "Bigger Text", #selector(fontBigger), false),
+            ("=", "Bigger Text", #selector(fontBigger), true), // + without Shift; hidden from the ⌘ overlay
+            ("-", "Smaller Text", #selector(fontSmaller), false),
+            ("0", "Default Text Size", #selector(fontReset), false),
+            (".", "Send Escape", #selector(sendEscape), false),
         ]
-        let result = commands.map { input, flags, title, action in
-            let cmd = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags)
+        return commands.map { input, title, action, hidden in
+            let cmd = UIKeyCommand(title: title, action: action, input: input, modifierFlags: .command)
             cmd.wantsPriorityOverSystemBehavior = true
+            if hidden { cmd.attributes = .hidden }
             return cmd
         }
-        // Duplicate ⌘= is for keyboards where + needs Shift; hide it from the ⌘ overlay.
-        result[1].attributes = .hidden
-        return result
     }
 
     @objc private func fontBigger() { onShortcut?(.fontBigger) }
@@ -104,29 +54,42 @@ final class TerminalWebView: WKWebView {
     @objc private func sendEscape() { onShortcut?(.escape) }
 }
 
-/// The bar above the software keyboard: terminal keys that iOS keyboards lack,
-/// plus paste and hide-keyboard.
-final class KeyboardAccessoryBar: UIInputView, UIInputViewAudioFeedback {
+/// The bar shown above the software keyboard: terminal keys iOS keyboards
+/// lack, plus paste and hide-keyboard. A plain view with UIControl events
+/// only: no gesture recognizers (see README, "Rotation crash"). Arrow keys
+/// repeat while held, driven by touchDown / touchUp* / touchCancel.
+final class KeyboardAccessoryBar: UIView {
+    static let height: CGFloat = 48
+
     var onKey: ((TerminalKey) -> Void)?
     var onPaste: (() -> Void)?
     var onHideKeyboard: (() -> Void)?
 
     private var controlButton: UIButton?
     private var repeatTimer: Timer?
+    private var repeatingKey: TerminalKey?
+    private let feedback = UIImpactFeedbackGenerator(style: .light)
 
-    var enableInputClicksWhenVisible: Bool { true }
-
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 48), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
-        translatesAutoresizingMaskIntoConstraints = false
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         build()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 48) }
+    deinit {
+        MainActor.assumeIsolated { repeatTimer?.invalidate() }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { stopRepeating() }
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden { stopRepeating() } }
+    }
 
     func setControlActive(_ active: Bool) {
         guard let button = controlButton else { return }
@@ -137,11 +100,24 @@ final class KeyboardAccessoryBar: UIInputView, UIInputViewAudioFeedback {
         button.accessibilityValue = active ? "On" : "Off"
     }
 
+    /// Stops a held arrow key; called on rotation, hide, window change and deinit.
+    func stopRepeating() {
+        repeatTimer?.invalidate()
+        repeatTimer = nil
+        repeatingKey = nil
+    }
+
     private func build() {
+        accessibilityIdentifier = "keyboard-bar"
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(blur)
+
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.delaysContentTouches = false
+        scroll.alwaysBounceHorizontal = false
         addSubview(scroll)
 
         let stack = UIStackView()
@@ -152,29 +128,31 @@ final class KeyboardAccessoryBar: UIInputView, UIInputViewAudioFeedback {
         scroll.addSubview(stack)
 
         for key in TerminalKey.accessoryBar {
-            let button = makeButton(title: key.title, symbol: nil, label: key.accessibilityLabel)
-            button.addAction(UIAction { [weak self] _ in self?.tap(key) }, for: .touchUpInside)
+            let button = makeButton(title: key.title, symbol: nil, label: key.accessibilityLabel, identifier: "key-\(key.title)")
             if key.isRepeatable {
-                let press = UILongPressGestureRecognizer(target: self, action: #selector(repeatPress(_:)))
-                press.minimumPressDuration = 0.35
-                button.addGestureRecognizer(press)
-                button.tag = TerminalKey.accessoryBar.firstIndex(of: key) ?? 0
+                button.addAction(UIAction { [weak self] _ in self?.startRepeating(key) }, for: .touchDown)
+                for event: UIControl.Event in [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit] {
+                    button.addAction(UIAction { [weak self] _ in self?.stopRepeating() }, for: event)
+                }
+            } else {
+                button.addAction(UIAction { [weak self] _ in self?.tap(key) }, for: .touchUpInside)
             }
-            if key == .control {
-                controlButton = button
-                button.accessibilityTraits.insert(.button)
-            }
+            if key == .control { controlButton = button }
             stack.addArrangedSubview(button)
         }
 
-        let paste = makeButton(title: nil, symbol: "doc.on.clipboard", label: "Paste")
+        let paste = makeButton(title: nil, symbol: "doc.on.clipboard", label: "Paste", identifier: "key-paste")
         paste.addAction(UIAction { [weak self] _ in self?.onPaste?() }, for: .touchUpInside)
-        let hide = makeButton(title: nil, symbol: "keyboard.chevron.compact.down", label: "Hide keyboard")
+        let hide = makeButton(title: nil, symbol: "keyboard.chevron.compact.down", label: "Hide keyboard", identifier: "key-hide")
         hide.addAction(UIAction { [weak self] _ in self?.onHideKeyboard?() }, for: .touchUpInside)
         stack.addArrangedSubview(paste)
         stack.addArrangedSubview(hide)
 
         NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+            blur.topAnchor.constraint(equalTo: topAnchor),
+            blur.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
@@ -188,7 +166,7 @@ final class KeyboardAccessoryBar: UIInputView, UIInputViewAudioFeedback {
         setControlActive(false)
     }
 
-    private func makeButton(title: String?, symbol: String?, label: String) -> UIButton {
+    private func makeButton(title: String?, symbol: String?, label: String, identifier: String) -> UIButton {
         var config = UIButton.Configuration.filled()
         config.baseBackgroundColor = .secondarySystemFill
         config.baseForegroundColor = .label
@@ -204,32 +182,37 @@ final class KeyboardAccessoryBar: UIInputView, UIInputViewAudioFeedback {
         }
         let button = UIButton(configuration: config)
         button.accessibilityLabel = label
+        button.accessibilityIdentifier = identifier
+        // Buttons never take focus from the terminal's text input.
         button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         return button
     }
 
     private func tap(_ key: TerminalKey) {
-        UIDevice.current.playInputClick()
+        feedback.impactOccurred(intensity: 0.5)
         onKey?(key)
     }
 
-    @objc private func repeatPress(_ gesture: UILongPressGestureRecognizer) {
-        let index = gesture.view?.tag ?? 0
-        guard TerminalKey.accessoryBar.indices.contains(index) else { return }
-        let key = TerminalKey.accessoryBar[index]
-        switch gesture.state {
-        case .began:
-            onKey?(key)
-            repeatTimer?.invalidate()
-            repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.onKey?(key) }
+    /// Sends the key now, then repeats it after a short hold until a touch-up / cancel.
+    private func startRepeating(_ key: TerminalKey) {
+        stopRepeating()
+        tap(key)
+        repeatingKey = key
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.repeatingKey == key, self.window != nil, !self.isHidden else { return }
+                self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.07, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        guard self.repeatingKey == key, self.window != nil, !self.isHidden else {
+                            self.stopRepeating()
+                            return
+                        }
+                        self.onKey?(key)
+                    }
+                }
             }
-        case .ended, .cancelled, .failed:
-            repeatTimer?.invalidate()
-            repeatTimer = nil
-        default:
-            break
         }
     }
 }

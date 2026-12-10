@@ -39,14 +39,24 @@ struct AcknowledgementsView: View {
 
             Section {
                 NavigationLink {
-                    LicenseTextView(title: "Third-Party Software", preamble: "The unkernel release's notices for what its kernel bundle and images carry (BusyBox, Alpine Linux and others). The bundled distribution is \(info.distroImage).", file: "unkernel-THIRD-PARTY.md")
+                    LicenseTextView(title: "Debian", preamble: debianNotice, file: "unkernel-THIRD-PARTY.md")
                 } label: {
-                    row("Third-party software", "BusyBox, Alpine Linux and more")
+                    row("Debian 13 \"trixie\"", info.image(of: .debian) ?? "debian.erofs")
+                }
+                NavigationLink {
+                    LicenseTextView(title: "Alpine Linux", preamble: alpineNotice, file: "unkernel-THIRD-PARTY.md")
+                } label: {
+                    row("Alpine Linux 3.24", info.image(of: .alpine) ?? "alpine.erofs")
+                }
+                NavigationLink {
+                    LicenseTextView(title: "Third-Party Software", preamble: "The unkernel release's notices for what its kernel bundle and distro images carry (BusyBox, Debian, Alpine Linux and others).", file: "unkernel-THIRD-PARTY.md")
+                } label: {
+                    row("Third-party software", "unkernel release THIRD-PARTY.md")
                 }
             } header: {
-                Text("Distribution")
+                Text("Distributions")
             } footer: {
-                Text("Alpine Linux's packages keep their own licenses; their sources are at https://gitlab.alpinelinux.org/alpine/aports.")
+                Text("Both images are bundled unmodified from the unkernel release \(info.unkernelTag). With the network on, packages you install are downloaded by the guest from the distributions' own mirrors and run only inside the virtual machine; each keeps its own license.")
             }
         }
         .navigationTitle("Acknowledgements")
@@ -64,6 +74,27 @@ struct AcknowledgementsView: View {
         \(info.unkernelRelease)
 
         This app does not modify the kernel. The full license text follows.
+        """
+    }
+
+    private var debianNotice: String {
+        """
+        The default distribution is a Debian 13 ("trixie") image built by the unkernel project (\(info.image(of: .debian) ?? "debian.erofs")), \
+        bundled unmodified from release \(info.unkernelTag).
+
+        Debian is made of many packages, each under its own license; inside the image, each package's terms are in \
+        /usr/share/doc/<package>/copyright. Sources: https://sources.debian.org and https://www.debian.org/distrib/packages.
+
+        Debian is a registered trademark of Software in the Public Interest, Inc. This app is not affiliated with or endorsed by the Debian project.
+        """
+    }
+
+    private var alpineNotice: String {
+        """
+        Alpine Linux 3.24 image built by the unkernel project (\(info.image(of: .alpine) ?? "alpine.erofs")), bundled unmodified from release \(info.unkernelTag).
+
+        Alpine's packages keep their own licenses; their sources are at https://gitlab.alpinelinux.org/alpine/aports. \
+        BusyBox (GPL-2.0) is part of the base system.
         """
     }
 

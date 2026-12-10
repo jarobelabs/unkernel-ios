@@ -49,11 +49,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         ITSAppUsesNonExemptEncryption: false
+        # The guest's own TCP connections go out through Network.framework
+        # (NativeNetwork); a guest program may reach hosts on the local network.
+        NSLocalNetworkUsageDescription: Programs you run in the Linux virtual machine (ssh, curl, git) can connect to computers on your local network.
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        UIRequiresFullScreen: false
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -81,12 +83,31 @@ targets:
         # XCTestCase's overrides are nonisolated; see checkride-ios.
         SWIFT_DEFAULT_ACTOR_ISOLATION: Nonisolated
 
+  # Drives the real app (DEBUG build, -UKForceTerminal bypasses the JSPI gate)
+  # through rotations with the keyboard up while tapping and holding the
+  # keyboard bar's keys: the regression test for the TestFlight build 8
+  # rotation crash. Runs in the default scheme (and so in CI).
+  UnkernelUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/UnkernelUITests
+    dependencies:
+      - target: Unkernel
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jarobe.unkernel.uitests
+        SWIFT_DEFAULT_ACTOR_ISOLATION: Nonisolated
+
 schemes:
   Unkernel:
     build:
       targets:
         Unkernel: all
         UnkernelTests: [test]
+        UnkernelUITests: [test]
     test:
       targets:
         - UnkernelTests
+        - UnkernelUITests

@@ -11,6 +11,8 @@ import "./style.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { BootError, checkSupport, createKernel, type BootProgress, type KernelInstance } from "unkernel/web";
+import { nativeBackend } from "./nativenet";
+import { sanitizeSize } from "./termsize";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -19,6 +21,12 @@ type Config = {
   persist: boolean;
   /** Guest memory in MiB; 0 lets the SDK pick (autoMemoryMiB(), 512 on phones). */
   memoryMiB: number;
+  /** Distro image to boot, served next to index.html: "debian" or "alpine". */
+  distro: string;
+  /** Give the guest a network through the app's native sockets (nativenet.ts). */
+  network: boolean;
+  /** DEBUG builds only (native sets it from -UKForceTerminal): show the terminal even without JSPI. */
+  forceTerminal: boolean;
 };
 
 declare global {
@@ -29,7 +37,16 @@ declare global {
   }
 }
 
-const config: Config = { fontSize: 14, persist: true, memoryMiB: 0, ...(window.UK_CONFIG ?? {}) };
+const config: Config = {
+  fontSize: 14,
+  persist: true,
+  memoryMiB: 0,
+  distro: "debian",
+  network: false,
+  forceTerminal: false,
+  ...(window.UK_CONFIG ?? {}),
+};
+if (!/^[a-z0-9]+$/.test(config.distro)) config.distro = "alpine";
 
 function post(message: Record<string, unknown>): void {
   try {
@@ -78,6 +95,8 @@ if (textarea) {
 
 let vm: KernelInstance | null = null;
 let ctrl = false;
+/** DEBUG terminal-only mode (no kernel): typed input echoes locally. */
+let localEcho = false;
 
 function setCtrl(on: boolean, notify = true): void {
   if (ctrl === on) return;
@@ -96,7 +115,11 @@ export function ctrlChar(ch: string): string {
 }
 
 function send(data: string | Uint8Array): void {
-  vm?.write(data);
+  if (vm) {
+    vm.write(data);
+  } else if (localEcho && typeof data === "string") {
+    term.write(data.replace(/\r/g, "\r\n").replace(/\x7f/g, "\b \b"));
+  }
 }
 
 term.onData((data) => {
@@ -113,15 +136,35 @@ term.onBinary((data) => {
   send(bytes);
 });
 
+let lastSize = { cols: term.cols, rows: term.rows };
+/**
+ * Fits the terminal to its host and tells the guest. Guarded: a host with no
+ * size (mid-rotation, hidden) or a fit that yields nonsense is skipped.
+ */
 function refit(): void {
-  try {
-    fit.fit();
-  } catch {
-    return;
+  if (host.clientWidth < 1 || host.clientHeight < 1) return;
+  const dims = fit.proposeDimensions();
+  const size = sanitizeSize(dims?.cols, dims?.rows);
+  if (!size) return;
+  if (size.cols !== term.cols || size.rows !== term.rows) {
+    try {
+      term.resize(size.cols, size.rows);
+    } catch {
+      return;
+    }
   }
-  vm?.resize(term.cols, term.rows);
+  if (size.cols !== lastSize.cols || size.rows !== lastSize.rows) {
+    lastSize = size;
+    vm?.resize(size.cols, size.rows);
+  }
 }
-new ResizeObserver(() => refit()).observe(host);
+// One refit per layout settle: rotation fires many resize callbacks.
+let refitTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleRefit(delay = 60): void {
+  clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => requestAnimationFrame(refit), delay);
+}
+new ResizeObserver(() => scheduleRefit()).observe(host);
 refit();
 
 // --- bridge (native -> page) -------------------------------------------------------
@@ -178,8 +221,16 @@ const api = {
     term.selectAll();
   },
   setFontSize(px: number): void {
+    if (!Number.isFinite(px) || px < 6 || px > 48) return;
     term.options.fontSize = px;
-    refit();
+    scheduleRefit(0);
+  },
+  /** Native calls this once a size change (rotation, keyboard) has settled. */
+  refit(): void {
+    scheduleRefit(0);
+  },
+  netStats(): Record<string, number> | null {
+    return net ? { ...net.counters } : null;
   },
   focus(): void {
     term.focus();
@@ -246,7 +297,7 @@ async function probeIdb(): Promise<string> {
 
 async function probeRange(): Promise<string> {
   try {
-    const r = await fetch("alpine.erofs", { headers: { Range: "bytes=1024-1031" } });
+    const r = await fetch(`${config.distro}.erofs`, { headers: { Range: "bytes=1024-1031" } });
     const n = (await r.arrayBuffer()).byteLength;
     return `${r.status} ${r.headers.get("content-range") ?? "(no content-range)"} ${n} bytes`;
   } catch (e) {
@@ -285,7 +336,43 @@ async function environment(): Promise<Record<string, unknown>> {
   };
 }
 
+// --- DEBUG network self-test (forced terminal mode only) ----------------------------------
+
+/** Exercises the native bridge without a kernel: lookup, connect, write, half-close, data, close. */
+async function netSelfTest(backend: NonNullable<typeof net>): Promise<void> {
+  const host = "example.com";
+  try {
+    const addrs = await backend.lookup(host);
+    term.write(`[debug] net: ${host} -> ${addrs.join(", ")}\r\n`);
+    const chunks: Uint8Array[] = [];
+    const result = await new Promise<string>((resolve) => {
+      const conn = backend.connect({ host: addrs[0]!, port: 80 }, {
+        onConnect() {
+          conn.write(new TextEncoder().encode(`HEAD / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+        },
+        onData(d) { chunks.push(d); },
+        // The server half-closed after its reply: close our side too (exercises end()).
+        onEnd() { conn.end(); },
+        onDrain() {},
+        onClose(err) { resolve(err ? `error ${err.message}` : "closed cleanly"); },
+      });
+      setTimeout(() => resolve("timeout"), 15000);
+    });
+    const text = new TextDecoder().decode(chunks.length ? chunks.reduce((a, b) => { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; }) : new Uint8Array());
+    const first = text.split("\r\n")[0] || "(no data)";
+    term.write(`[debug] net: tcp ${addrs[0]}:80 ${first} (${text.length} bytes, ${result})\r\n$ `);
+    try { await backend.lookup("does-not-exist.invalid"); } catch (e) {
+      term.write(`\r\n[debug] net: NXDOMAIN -> ${(e as { code?: string }).code}\r\n$ `);
+    }
+    post({ type: "log", line: `[debug] net self-test: ${first}; ${result}` });
+  } catch (e) {
+    term.write(`[debug] net self-test failed: ${(e as Error).message}\r\n$ `);
+  }
+}
+
 // --- boot ------------------------------------------------------------------------------
+
+const net = config.network ? nativeBackend(post) : null;
 
 const DIM = "\x1b[2m", OFF = "\x1b[0m";
 
@@ -324,15 +411,28 @@ async function boot(): Promise<void> {
   post({ type: "environment", env });
 
   const support = await checkSupport();
-  post({ type: "support", ok: support.ok, problems: support.problems, jspi: support.jspi, memory64: support.memory64 });
-  if (!support.ok) return;
+  post({ type: "support", ok: support.ok, problems: support.problems, jspi: support.jspi, memory64: support.memory64, forced: !support.ok && config.forceTerminal });
+  if (!support.ok) {
+    if (config.forceTerminal) {
+      // DEBUG only: exercise the terminal, keyboard bar and rotation without a kernel.
+      localEcho = true;
+      term.write(`\x1b[33m[debug] no JSPI here (${support.problems.join("; ")}).\x1b[0m\r\n`);
+      term.write("[debug] terminal-only mode: keys echo locally, no kernel runs.\r\n$ ");
+      post({ type: "running", ms: 0, stats: {}, forced: true, distro: config.distro });
+      term.focus();
+      if (net) void netSelfTest(net);
+    }
+    return;
+  }
 
   const t0 = performance.now();
   try {
     vm = await createKernel({
       // Both served by the app from its bundle (App/Web/).
       kernel: new URL("unkernel.wasm", location.href).href,
-      distro: new URL("alpine.erofs", location.href).href,
+      distro: new URL(`${config.distro}.erofs`, location.href).href,
+      // Real TCP + DNS through the app's sockets (nativenet.ts), or no eth0 at all.
+      ...(net ? { net } : {}),
       // The persistent /data disk, in IndexedDB (the SDK falls back to memory if it cannot open it).
       disks: config.persist ? [{ kind: "data", template: "bundled" }] : [],
       // One CPU on this thread: SMP needs a worker plus cross-origin isolation, and worker mode is experimental.
@@ -354,7 +454,7 @@ async function boot(): Promise<void> {
   vm.onOutput((bytes) => term.write(bytes));
   refit();
   const stats = api.stats();
-  post({ type: "running", ms: Math.round(performance.now() - t0), stats });
+  post({ type: "running", ms: Math.round(performance.now() - t0), stats, distro: config.distro, image: (vm as unknown as { distro?: { image?: string; name?: string } }).distro ?? null, network: !!net });
   term.focus();
 
   const result = await vm.exited;
