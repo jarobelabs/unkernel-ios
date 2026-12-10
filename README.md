@@ -121,8 +121,132 @@ Bridge:
   `window.UK_CONFIG` user script: `{fontSize, persist, distro, network, forceTerminal}`.
 
 Machine: one CPU, running inline on the page's thread (`cpus: 1`, no
-`worker`). The SDK picks the memory size (`autoMemoryMiB()`: 512 MiB on a
-phone, with its fallback sizes), as unkernel.dev does.
+`worker`). Guest RAM is chosen by the app per device (see Memory), not by
+the SDK.
+
+### Memory
+
+**What uses memory.** The guest's RAM is one `WebAssembly.Memory`. The SDK
+creates it with `initial` equal to `maximum`, so the size is fixed for the
+run. It lives in WebKit's web content process. iOS kills that process (jetsam)
+when its footprint passes a per-device limit, which is far below physical RAM
+and lower on iPad relative to RAM. Pages count toward the footprint once the
+guest touches them, and Linux uses all free RAM as page cache, so a busy guest
+grows toward its full size. Nothing is returned until the kernel stops.
+
+**Measured, real kernel in Node 24** (`/tmp` scratch run, V8 rather than
+WebKit, host RSS in MB):
+
+| Distro, guest RAM | After boot | After reading the file system | After writing RAM/4 to /tmp |
+| --- | --- | --- | --- |
+| Debian 256 | 238 | 417 | 470 |
+| Debian 384 | 242 | 411 | 590 |
+| Debian 512 | 242 | 410 | 582 |
+| Debian 768 | 247 | 425 | 601 |
+| Debian 2048 | 265 | 457 | 625 |
+| Debian 512 + zram | 251 | 427 | 604 |
+| Alpine 256 | 222 | 230 | 296 |
+| Alpine 2048 | 250 | 257 | 772 |
+
+Debian boots and runs at every size from 256 up. The host footprint is a
+roughly constant baseline plus whatever the guest has touched, capped by the
+guest RAM size.
+
+**Measured, WKWebView on the iOS 26.5 simulator** (`footprint` of the
+WebContent process; DEBUG forced-terminal mode, since there's no JSPI):
+
+| Page state | Footprint |
+| --- | --- |
+| Terminal page | 35 MB |
+| Kernel compiled (first tier) | 87 MB |
+| Plus 512 MiB of touched wasm memory | 548 MB |
+
+Six Restarts in a row each got a **fresh WebContent process**: the old one
+exited and the footprint stayed at about 548 MB, so there is no leak and no
+double boot. Rotation causes **no** page reloads: one load across the whole
+rotation UI test.
+
+**What the SDK would pick by itself**, measured in WKWebView:
+
+| | iPhone simulator | iPad simulator (touch only) |
+| --- | --- | --- |
+| User agent | iPhone | Macintosh |
+| `navigator.deviceMemory` | none | none |
+| `pointer: coarse` | true | true |
+| `autoMemoryMiB()` | 512 MiB ("mobile device") | 512 MiB ("mobile device") |
+
+The theory that iPads get 2048 is therefore **refuted for a touch-only iPad**.
+It still holds wherever the primary pointer reads as fine (for example a
+trackpad; not measured, because the simulator can't do it). In that case
+`isMobile()` is false and the guess is 2048. Either way the app no longer uses
+the guess. Settings › Diagnostics shows the SDK's guess, the pointer queries,
+the user agent, the requested and allocated guest RAM, memory warnings and
+stops, so a device report answers this.
+
+**Other memory, reasoned from the SDK source:**
+- The distro image is read through the scheme handler in 256 KiB Range
+  chunks. The SDK keeps every chunk it has read in a Map with no eviction, so
+  that cache can grow to the image size (Debian 78 MB at worst; Alpine is
+  prefetched whole, 4 MB). Natively the file is memory-mapped, which is clean
+  memory, not footprint.
+- The data disk's dirty blocks stay in page memory until `sync()`, which the
+  page now runs every 20 s.
+- xterm scrollback is now 3000 lines, about 12 bytes per cell (~4 MB at 120
+  columns).
+- The network bridge allows at most 128 connections with 512 KiB unacked
+  each, and stops reading while the guest's window is full.
+
+**Choice (`MemoryPolicy.swift`).** Never the SDK's guess. By physical memory:
+
+| Device memory | ≤3 GB | 4 GB | 6 GB | 8 GB | more |
+| --- | --- | --- | --- | --- | --- |
+| iPhone | 256 | 384 | 512 | 768 | 1024 |
+| iPad (one tier lower) | 256 | 256 | 384 | 512 | 768 |
+
+- Debian never goes below 384, for apt's headroom; unkernel.dev uses 512 on
+  phones.
+- Alpine never goes above 512; more only feeds the page cache.
+- `memoryFallbackMiB` lists every smaller option, so a failed allocation steps
+  down instead of failing.
+- `zram: true` is on for both distros. It cannot raise the host footprint,
+  because the wasm memory is fixed. It costs nothing until the guest swaps,
+  and it turns guest out-of-memory kills (apt, compilers) into slower progress.
+- CPUs stay at 1: SMP needs a cross-origin isolated page, which WKWebView does
+  not give custom-scheme pages (measured earlier).
+
+Settings › Memory offers Auto (with the recommendation for this device) or
+256–2048 MiB, applied at the next restart.
+
+**Recovery.** When iOS kills the web content process:
+1. The app restarts the machine automatically, once. The page sends the
+   terminal's recent contents (`@xterm/addon-serialize`, last 1000 lines,
+   at most 1 MB) every 5 s when they change, and on backgrounding they are
+   written to Application Support. After the restart they reappear above a
+   dim "— iOS stopped the machine (out of memory …) —" line.
+2. `/data` is in IndexedDB and is synced every 20 s, and again on
+   backgrounding and on iOS memory warnings, so little is lost.
+3. A second kill within two minutes lowers guest RAM one step for the next
+   boot. This is a temporary override, shown in Settings with "Use the Chosen
+   Size Again". The app then shows an "Out of memory" card (Start Again /
+   Open Settings) instead of looping.
+
+Restart stops the kernel and loads about:blank before the new page, so the
+old guest RAM is gone before the new kernel allocates its own.
+
+Verified in the simulator: `kill -9` of the WebContent process auto-restarted
+the machine with the terminal restored. A second kill showed the card and
+stepped memory 1024 → 768.
+
+DEBUG-only switches:
+- `-UKSimulateMemoryKill SECONDS` takes the same path without a real kill.
+- `-UKDebugAllocMiB N` holds N MiB of touched wasm memory, standing in for
+  guest RAM.
+- `-UKDebugCompileKernel YES` compiles the kernel to measure the compile
+  footprint.
+- `-UKDebugRestartEvery SECONDS` presses Restart on a timer.
+
+**Not measured:** real iOS 27 jetsam limits, the footprint of a booted guest
+in WebKit, and the iPad with a trackpad.
 
 ### Distributions
 
@@ -261,7 +385,7 @@ transport-independent for that reason. DEBUG builds accept
   log), and links.
 - Acknowledgements: the GPL-2.0 notice for the Linux kernel and unkernel kernel,
   with the exact source (commit and release links) and the full GPL text; MIT
-  texts for the unkernel SDK, xterm.js and its fit addon; and the release's
+  texts for the unkernel SDK, xterm.js and its fit and serialize addons; and the release's
   `THIRD-PARTY.md` (BusyBox, Debian, Alpine and others); Debian and Alpine
   notices (per-package licenses in `/usr/share/doc/*/copyright`, the Debian
   trademark note).
