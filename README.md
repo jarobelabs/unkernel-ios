@@ -21,14 +21,14 @@ unsupported iOS versions.
 
 | Path | What |
 | --- | --- |
-| `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Core/` (pure logic, unit-tested) |
+| `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Telemetry/` (Sentry, shake to report), `Core/` (pure logic, unit-tested) |
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (4 MB), `build-info.json`, `SHA256SUMS`; plus **`debian.erofs` (78 MB, gitignored, fetched by `Scripts/fetch-distros.sh`)** |
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script) |
 | `App/Resources/Assets.xcassets` | App icon (made by `Scripts/make-icon.swift`), accent and launch colors |
 | `web/` | Web source: `package.json` + `package-lock.json` (pinned), `src/main.ts` (terminal + boot), `src/nativenet.ts` (network backend), `src/termsize.ts`, `src/index.html`, `src/style.css` |
 | `Scripts/build-web.sh` | Reproducible web build into `App/Web/` |
 | `Scripts/fetch-distros.sh` | Downloads and SHA-256-verifies `debian.erofs` into `App/Web/` (idempotent) |
-| `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS |
+| `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS, bug report context |
 | `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression) |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
 | `.github/workflows/testflight.yml` | CI: tests on PRs and pushes to `main`; TestFlight on push to `main` |
@@ -390,6 +390,47 @@ transport-independent for that reason. DEBUG builds accept
   notices (per-package licenses in `/usr/share/doc/*/copyright`, the Debian
   trademark note).
 
+### Bug reports (shake to report)
+
+Sentry (`sentry-cocoa`, SPM, linked to the app target only) handles crash
+reports and in-app bug reports for the Sentry project `jarobe/unkernel-ios`.
+The code is in `App/Sources/Telemetry/`, and the facts sent are built by
+`Core/FeedbackContext.swift`, which is unit-tested.
+
+- **Off unless the build has a DSN.** `SENTRY_DSN` defaults to `""` in
+  `project.yml`, and Info.plist's `SentryDSN` is `$(SENTRY_DSN)`. Only the
+  publish job passes the `SENTRY_DSN` repo secret to `xcodebuild archive`.
+  Local builds and the CI test job never start the SDK. Never commit a DSN.
+- **Consent.** Settings › Bug Reports › Send Diagnostics (persisted, on by
+  default). When it is off, the SDK is closed, nothing is sent, and shaking does nothing.
+- **Shake.** `UIWindow.motionEnded` posts `.deviceDidShake`. Shake-to-undo is
+  turned off (`applicationSupportsShakeToEdit = false`), so iOS's "Undo
+  Typing" alert doesn't appear while the terminal has the keyboard. Shakes are ignored
+  while the sheet is open and within 2 s of the last one. The screenshot is
+  taken **before** the sheet opens (the key window, at most 1600 px, PNG).
+  "Report a Bug" opens over whatever is on screen, Settings included, and has
+  a required description, a screenshot thumbnail, and an **Include Screenshot**
+  toggle (on by default, with a warning that it can show terminal contents).
+  Send calls `SentrySDK.capture(feedback:)`, and the report appears under User
+  Feedback. A build without a DSN shows "Bug reporting isn't available in this
+  build."
+- **What is sent with a report:** the description; the screenshot if
+  the toggle is on; and the `unkernel` context: distro (booted and selected),
+  memory setting (`auto` or MiB), effective guest MiB, step-down, app version,
+  build number, hardware model (`iPhone15,2`, never the device name), iOS
+  version, idiom, device RAM and unkernel version. `distro`, `memory_setting`,
+  `build_number` and `device_model` are also sent as tags. The release is
+  `dev.jarobe.unkernel@<version>+<build>`, `dist` is the build number, and the environment is
+  `production` (`debug` in DEBUG builds).
+- **What is never sent:** name, email, IP address or device name
+  (`sendDefaultPii = false`; `beforeSend` also strips them). Terminal text and
+  the VM log are never sent: console and log breadcrumbs are dropped, there are
+  no network breadcrumbs or failed-request events, and no automatic
+  screenshots or view hierarchies are attached to errors. The only user identifier is a random
+  UUID made on first launch (`telemetry.installationID` in UserDefaults), so
+  reports are not linked to the user's identity (App Privacy: diagnostics
+  and crash data, not linked, not used for tracking).
+
 ### Rotation crash (TestFlight build 8) and the DEBUG bypass
 
 Build 8 aborted on an iPhone 17 Pro running iOS 27.3 after the device was
@@ -460,14 +501,19 @@ are in `Scripts/` (Python):
   2. Import `APPLE_DISTRIBUTION_CERT_P12` / `APPLE_DISTRIBUTION_CERT_PASSWORD`
      into an isolated keychain, and verify it is Apple Distribution.
   3. Run `prepare_appstore_signing.py`, then `apply_ci_signing.py`.
-  4. Archive (Release). The build number is `git rev-list --count HEAD`.
+  4. Archive (Release). The build number is `git rev-list --count HEAD`, and
+     `SENTRY_DSN` comes from the repo secret.
   5. Export with the generated manual exportOptions (`destination: upload`),
      which uploads to TestFlight.
   6. Run `distribute_testflight.py --bundle-id dev.jarobe.unkernel`.
   7. Clean up the key, keychain, venv and DerivedData.
 
 Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
-`APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD`.
+`APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD`, and
+`SENTRY_DSN`. `SENTRY_DSN` is a repo secret holding the DSN of Sentry project
+`jarobe/unkernel-ios`, and only the archive step reads it. If it is unset,
+the build still ships, with a warning, but crash reports and shake-to-report
+are off (see "Bug reports").
 
 The app has no App Groups or other entitlements. The ASC API cannot create app
 groups, so adding one would need a manual developer-portal step. The bundle ID
