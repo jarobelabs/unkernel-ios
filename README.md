@@ -34,8 +34,9 @@ unsupported iOS versions.
 | `Scripts/gen-manifests.sh` | Reads each image offline (`fsck.erofs`) and writes its package manifest TSV |
 | `Scripts/build-erofs-utils.sh` | Builds a zstd-capable `fsck.erofs` into `web/.cache/` for `gen-manifests.sh` |
 | `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS, bug report context, package manifests and license files |
-| `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression); bar paste and selection mode (`ClipboardTests`) |
+| `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression); bar paste and selection mode (`ClipboardTests`); `AppStoreScreenshots` (skipped unless run by the screenshot script) |
 | `web/test/` | `npm test` in `web/`: paste sanitizing and touch-selection helpers (`node --test`) |
+| `Scripts/appstore-screenshots.sh` | App Store screenshots, iPhone 6.9" and iPad 13", into `appstore-screenshots/` (gitignored) |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
 | `.github/workflows/testflight.yml` | CI: tests on PRs and pushes to `main`; TestFlight on push to `main` |
 
@@ -109,6 +110,43 @@ Pinned versions (`App/Web/build-info.json`):
 | Debian image (default) | `debian-13.7-f690ed220a14dcec` (release `v0.3.0-261208-e33fa0c`), 77,791,232 bytes | `debian.erofs` `15c80aff…7cdf78` |
 | Alpine image | `alpine-3.24.4-aec4c39d8fbadfdc` (release `v0.3.0-261208-e33fa0c`), 4,046,848 bytes | `alpine.erofs` `dc82c43f…f297046a` |
 | @xterm/xterm, @xterm/addon-fit, @xterm/addon-serialize, @xterm/addon-web-links | 6.0.0, 0.11.0, 0.14.0, 0.12.0 | npm integrity in `web/package-lock.json` |
+
+### App Store screenshots
+
+```sh
+Scripts/appstore-screenshots.sh                     # both devices, all scenes
+Scripts/appstore-screenshots.sh --device ipad --scenes 5,9 --manual 09 --keep-sim
+```
+
+Needs **Xcode 27 with an iOS 27 simulator runtime**: the shots show a real
+Debian boot, which needs JSPI. With an older Xcode or no iOS 27 runtime the
+script exits before it creates or downloads anything. It runs
+`Scripts/fetch-distros.sh` and `xcodegen generate`, then for each device creates a
+fresh simulator ("Unkernel Screenshots …"): iPhone 17 Pro Max (6.9",
+1320×2868) and iPad Pro 13-inch (M5) (13", 2064×2752). It sets the status bar
+to 9:41 with a full battery, and runs the `AppStoreScreenshots` UI test. At
+each scene the test writes a `.ready` marker. The script then takes the PNG with
+`xcrun simctl io <udid> screenshot`, so the status bar override shows. On
+exit, including failures and Ctrl-C, it clears the override and deletes the
+simulators (`--keep-sim` keeps them). Finally it checks every PNG's pixel size.
+
+| # | File | Scene |
+| --- | --- | --- |
+| 01 | `boot` | Debian shell after boot |
+| 02 | `os-release` | `cat /etc/os-release && uname -a` |
+| 03 | `htop` | `apt-get install htop`, then `htop` (network) |
+| 04 | `ssh` | `ssh -V` via the command-not-found installer; never connects anywhere |
+| 05 | `settings` | Settings: distribution, network, memory |
+| 06 | `offline` | Network off, restart, a local command |
+| 07 | `distro-chooser` | First-launch distro chooser: **skipped until JAR-318 lands** |
+| 08 | `machines` | Machines list: **skipped until JAR-319 lands** |
+| 09 | `ipad-split` | iPad only: landscape. Split View can't be scripted, so pass `--manual 09` and arrange Split View by hand when the script pauses |
+
+Output is `appstore-screenshots/iphone-6.9/NN-name.png` and
+`appstore-screenshots/ipad-13/NN-name.png`. The scenes type only guest
+commands, with the default hostname and prompt: no credentials, hosts or host
+paths. Without `UK_SHOT_DIR` the test class skips itself, so CI's
+`xcodebuild test` is unchanged.
 
 ### App Review notes (guideline 2.5.2)
 
