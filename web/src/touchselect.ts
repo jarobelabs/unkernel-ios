@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Touch text selection for the terminal. xterm.js selects with a mouse only,
 // so on a phone this module adds it, entirely in the page (no native gesture
 // recognizers; see README, "Rotation crash"):

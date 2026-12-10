@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 /// The "Report a Bug" sheet a shake opens (RageShake). Sends a Sentry user

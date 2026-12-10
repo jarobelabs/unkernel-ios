@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // URLs that a program broke across rows with real newlines (hard wraps).
 //
 // @xterm/addon-web-links already finds URLs inside one logical line, including

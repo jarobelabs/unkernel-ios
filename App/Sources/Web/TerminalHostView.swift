@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import UIKit
 
 /// Lays out the terminal web view and the keyboard accessory bar in the app's

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 /// Shown instead of the terminal when this WebKit cannot run unkernel: it

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Provision App Store signing and write manual exportOptions for CI publish.
 
 The publish archive signs the first-party target with Manual + Apple

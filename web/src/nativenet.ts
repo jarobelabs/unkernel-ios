@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // A NetBackend for the unkernel SDK whose TCP connections and DNS lookups are
 // carried by the iOS app (Network.framework, App/Sources/Web/NativeNetwork.swift)
 // instead of a Wisp proxy: real sockets from the device, real addresses, real
