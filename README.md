@@ -91,9 +91,9 @@ binaries that execute only inside the WebAssembly virtual machine, interpreted
 by the kernel's emulator. They never run as native iOS code and cannot call
 iOS APIs. The Network toggle in Settings keeps the machine fully offline.
 
-Privacy manifest: `App/PrivacyInfo.xcprivacy` (no tracking, no collected
-data; required-reason APIs UserDefaults `CA92.1` and file timestamp `C617.1`).
-Update it if an SDK such as Sentry is added.
+The privacy manifest disables tracking and declares UserDefaults (`CA92.1`)
+and bundled file metadata (`C617.1`). Its data collection entries match the
+JAR-329 disclosures for the Sentry release.
 
 ## Architecture
 

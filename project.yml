@@ -80,6 +80,8 @@ targets:
     sources:
       - Tests/UnkernelTests
       - App/Sources/Core
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
