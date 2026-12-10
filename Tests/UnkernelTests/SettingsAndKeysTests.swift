@@ -19,6 +19,11 @@ final class SettingsAndKeysTests: XCTestCase {
         settings.increaseFontSize()
         XCTAssertEqual(settings.fontSize, AppSettings.fontSizeRange.upperBound)
 
+        settings.fontSize = AppSettings.fontSizeRange.lowerBound
+        settings.decreaseFontSize()
+        XCTAssertEqual(settings.fontSize, AppSettings.fontSizeRange.lowerBound)
+        XCTAssertEqual(AppSettings(defaults: defaults).fontSize, AppSettings.fontSizeRange.lowerBound)
+
         defaults.set(500, forKey: "terminal.fontSize")
         XCTAssertEqual(AppSettings(defaults: defaults).fontSize, AppSettings.fontSizeRange.upperBound)
     }
@@ -44,6 +49,8 @@ final class SettingsAndKeysTests: XCTestCase {
         XCTAssertEqual(settings.fontSize, 12)
         XCTAssertEqual(AppSettings(defaults: defaults).fontSize, 12)
         settings.decreaseFontSize()
+        XCTAssertEqual(settings.fontSize, 11)
+        XCTAssertEqual(AppSettings(defaults: defaults).fontSize, 11)
         settings.decreaseFontSize()
         XCTAssertEqual(settings.fontSize, 10)
         XCTAssertEqual(AppSettings(defaults: defaults).fontSize, 10)
