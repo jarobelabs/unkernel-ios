@@ -5,6 +5,10 @@ name: Unkernel iOS CI + TestFlight
 # the Default runner group with visibility "all", so every repo in the org can
 # target it — no per-repo runner registration. Xcode is selected on the machine
 # itself, so this workflow never runs `xcode-select`; it only prints the toolchain.
+# The runner must have Xcode 27 (iOS 27 SDK) selected and an iOS 27 simulator
+# runtime installed: the deployment target is iOS 27.0, and App Store Connect
+# requires the iOS 27 SDK for uploads from April 2027. Both jobs enforce this
+# ("Require Xcode 27 / iOS 27 SDK") and fail with an error naming the runner.
 #
 #   test:    every push and pull request
 #   publish: push to main, or a manual dispatch with publish=true
@@ -86,6 +90,23 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      # The deployment target is iOS 27.0, and App Store Connect requires the
+      # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
+      # here (no xcode-select, no sudo), so fail clearly if it is too old.
+      - name: Require Xcode 27 / iOS 27 SDK
+        run: |
+          set -euo pipefail
+          xcode_version="$(xcodebuild -version | awk '/^Xcode /{print $2}' || true)"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version || true)"
+          echo "Xcode ${xcode_version:-?}, iphoneos SDK ${sdk_version:-?}"
+          xcode_major="${xcode_version%%.*}"
+          sdk_major="${sdk_version%%.*}"
+          if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
+            || (( xcode_major < 27 || sdk_major < 27 )); then
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27 on the mac-mini and select it there with xcode-select; this workflow does not switch Xcode."
+            exit 1
+          fi
+
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
@@ -110,31 +131,44 @@ jobs:
       - name: Create test simulator
         run: |
           set -euo pipefail
-          # Resolve the newest installed iOS runtime and the best available iPhone
-          # device type instead of hard-coding names that drift with each Xcode
-          # update on the runner.
-          runtime="$(xcrun simctl list runtimes --json | python3 -c '
+          # Resolve the newest installed iOS 27+ runtime (the deployment target is
+          # iOS 27.0, so an older runtime cannot run the app) and the best
+          # available iPhone device type instead of hard-coding names that drift
+          # with each Xcode update on the runner.
+          if ! runtime="$(xcrun simctl list runtimes --json | python3 -c '
           import json
           import sys
 
           runtimes = [
               r
               for r in json.load(sys.stdin)["runtimes"]
-              if r.get("isAvailable") and r.get("platform") == "iOS"
+              if r.get("isAvailable")
+              and r.get("platform") == "iOS"
+              and int(r["version"].split(".")[0]) >= 27
           ]
           if not runtimes:
-              sys.exit("no available iOS simulator runtime on this runner")
+              sys.exit("no available iOS 27+ simulator runtime on this runner")
           newest = max(
               runtimes,
               key=lambda r: [int(p) for p in r["version"].split(".")],
           )
           print(newest["identifier"])
-          ')"
+          ')"; then
+            echo "::error::No iOS 27 or later simulator runtime is installed on the runner. Fix the runner: install the iOS 27 simulator runtime for the selected Xcode (xcodebuild -downloadPlatform iOS)."
+            exit 1
+          fi
           device_type="$(xcrun simctl list devicetypes --json | python3 -c '
           import json
           import sys
 
-          preferred = ("iPhone 17 Pro", "iPhone 16 Pro", "iPhone 17", "iPhone 16")
+          preferred = (
+              "iPhone 18 Pro",
+              "iPhone 17 Pro",
+              "iPhone 16 Pro",
+              "iPhone 18",
+              "iPhone 17",
+              "iPhone 16",
+          )
           types = {t["name"]: t["identifier"] for t in json.load(sys.stdin)["devicetypes"]}
           for name in preferred:
               if name in types:
@@ -202,6 +236,23 @@ jobs:
         run: |
           xcode-select -p
           xcodebuild -version
+
+      # The deployment target is iOS 27.0, and App Store Connect requires the
+      # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
+      # here (no xcode-select, no sudo), so fail clearly if it is too old.
+      - name: Require Xcode 27 / iOS 27 SDK
+        run: |
+          set -euo pipefail
+          xcode_version="$(xcodebuild -version | awk '/^Xcode /{print $2}' || true)"
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version || true)"
+          echo "Xcode ${xcode_version:-?}, iphoneos SDK ${sdk_version:-?}"
+          xcode_major="${xcode_version%%.*}"
+          sdk_major="${sdk_version%%.*}"
+          if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
+            || (( xcode_major < 27 || sdk_major < 27 )); then
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27 on the mac-mini and select it there with xcode-select; this workflow does not switch Xcode."
+            exit 1
+          fi
 
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen

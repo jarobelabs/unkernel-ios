@@ -7,15 +7,15 @@ off. It is
 [unkernel.dev](https://unkernel.dev) in a native shell: the
 [`unkernel`](https://github.com/pithings/unkernel) SDK and kernel run in a
 `WKWebView` and an [xterm.js](https://xtermjs.org) terminal. SwiftUI provides
-the native parts: the keyboard bar, settings, licenses and the screen shown on
-unsupported iOS versions.
+the native parts: the keyboard bar, settings, licenses and a fallback screen
+for a WebKit that can't run the kernel.
 
 > **Requires iOS / iPadOS 27.** unkernel needs WebAssembly JSPI
 > (`WebAssembly.Suspending` / `WebAssembly.promising`), which WebKit ships
-> starting with Safari 27. Older versions show a "Requires iOS 27 or later"
-> screen listing what `checkSupport()` found missing. The deployment target is
-> still iOS 17, so the app installs anywhere and explains itself instead of
-> being hidden from older devices.
+> starting with Safari 27. The deployment target is iOS 27.0, so the App Store
+> hides the app from older devices. `UnsupportedView` stays only as a
+> defensive fallback: if the web view ever reports no JSPI, it lists what
+> `checkSupport()` found missing instead of showing a broken terminal.
 
 ## Layout
 
@@ -34,6 +34,9 @@ unsupported iOS versions.
 | `.github/workflows/testflight.yml` | CI: tests on every push/PR; TestFlight on push to `main` |
 
 ## Building
+
+Requires **Xcode 27** (iOS 27 SDK); the simulator destination must run iOS 27
+or later, since that is the deployment target.
 
 ```sh
 brew install xcodegen          # once
@@ -90,6 +93,9 @@ Alpine's mirrors (`apt`, `apk`, including the images' built-in
 binaries that execute only inside the WebAssembly virtual machine, interpreted
 by the kernel's emulator. They never run as native iOS code and cannot call
 iOS APIs. The Network toggle in Settings keeps the machine fully offline.
+
+The minimum OS is iOS / iPadOS 27 because WebKit's WebAssembly JSPI, which the
+kernel needs, first ships there.
 
 ## Architecture
 
@@ -152,8 +158,9 @@ Debian boots and runs at every size from 256 up. The host footprint is a
 roughly constant baseline plus whatever the guest has touched, capped by the
 guest RAM size.
 
-**Measured, WKWebView on the iOS 26.5 simulator** (`footprint` of the
-WebContent process; DEBUG forced-terminal mode, since there's no JSPI):
+**Measured, WKWebView on the iOS 26.5 simulator** (historical: taken before
+the iOS 27 deployment target; `footprint` of the WebContent process; DEBUG
+forced-terminal mode, since that simulator has no JSPI):
 
 | Page state | Footprint |
 | --- | --- |
@@ -324,7 +331,8 @@ Assets are served by a `WKURLSchemeHandler` on `unkernel://app/`, with:
 - memory-mapped files, with large bodies streamed in 1 MiB chunks that stop
   when WebKit cancels the task.
 
-I measured this in WKWebView on the iOS 26.5 simulator. The page reports its
+I measured this in WKWebView on the iOS 26.5 simulator (historical: before the
+iOS 27 deployment target, so JSPI shows as undefined). The page reports its
 environment at every launch, and the log includes `typeof WebAssembly.Suspending`.
 
 | | `unkernel://app/` (scheme handler) | `http://127.0.0.1:PORT/` (loopback, same headers) |
@@ -435,8 +443,11 @@ are shown in the app under Settings › Acknowledgements.
 ## CI / TestFlight
 
 `.github/workflows/testflight.yml` follows **textvault-ios**. Every job runs on
-the org runner `[self-hosted, macOS, ARM64, mac-mini]`. The signing helpers
-are in `Scripts/` (Python):
+the org runner `[self-hosted, macOS, ARM64, mac-mini]`. Both jobs require
+Xcode 27 / the iOS 27 SDK on the runner and fail early ("Require Xcode 27 /
+iOS 27 SDK") otherwise. Xcode is selected on the runner, never by the
+workflow. The test simulator must use an iOS 27 or later runtime. The signing
+helpers are in `Scripts/` (Python):
 
 | Script | Role |
 | --- | --- |

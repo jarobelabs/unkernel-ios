@@ -6,9 +6,10 @@ import XCTest
 /// through every orientation with the keyboard up, tapping and holding bar
 /// keys around each rotation, and checks the app is still alive.
 ///
-/// The iOS 26.5 simulator has no JSPI, so the DEBUG-only -UKForceTerminal
-/// shows the terminal without a kernel; -UKShowKeyboardBar keeps the bar on
-/// screen even when the simulator uses a hardware keyboard.
+/// The DEBUG-only -UKForceTerminal shows the terminal without booting a
+/// kernel, so the test stays fast and deterministic on the iOS 27 simulator
+/// (and still runs if its WebKit ever lacks JSPI); -UKShowKeyboardBar keeps
+/// the bar on screen even when the simulator uses a hardware keyboard.
 final class RotationTests: XCTestCase {
     private var app: XCUIApplication!
 
