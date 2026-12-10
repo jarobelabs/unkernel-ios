@@ -19,32 +19,44 @@ enum MemoryPolicy {
 
     /// The choices offered in Settings (and the step-down ladder).
     static let options = [256, 384, 512, 768, 1024, 1536, 2048]
-    /// The automatic tiers, smallest first.
-    static let tiers = [256, 384, 512, 768, 1024]
-    /// Debian's floor: it boots and runs a shell at 256, but apt's indexes and
-    /// installs need headroom (unkernel.dev boots it at 512 on phones).
-    static let debianFloor = 384
+    /// The smallest guest RAM (Debian and Alpine both boot and run a shell
+    /// at 256 MiB; measured with the real kernel in Node 24).
+    static let floor = 256
     /// Alpine is small; more than this only feeds the page cache.
     static let alpineCap = 512
 
-    /// The automatic size for this device and distro.
+    /// The automatic size for this device and distro. iPads are deliberately
+    /// conservative: build 8 died while booting on an iPad, and iPad web
+    /// content processes are limited further (multitasking, Stage Manager).
     static func recommendedMiB(physicalMemory: UInt64, idiom: Idiom, distro: Distro) -> Int {
         let gib = Double(physicalMemory) / Double(1 << 30)
-        var index: Int
-        switch gib {
-        case ..<3.5: index = 0 // <= 3 GB
-        case ..<4.5: index = 1 // 4 GB
-        case ..<6.5: index = 2 // 6 GB
-        case ..<8.5: index = 3 // 8 GB
-        default: index = 4 // more
+        var mib: Int
+        switch idiom {
+        case .phone:
+            switch gib {
+            case ..<3.5: mib = 256 // <= 3 GB
+            case ..<4.5: mib = 384 // 4 GB
+            case ..<6.5: mib = 512 // 6 GB
+            case ..<8.5: mib = 768 // 8 GB
+            default: mib = 1024
+            }
+        case .pad:
+            switch gib {
+            case ..<6.5: mib = 256 // <= 6 GB
+            case ..<8.5: mib = 384 // 8 GB
+            default: mib = 512
+            }
         }
-        if idiom == .pad { index = max(0, index - 1) }
-        var mib = tiers[index]
-        switch distro {
-        case .alpine: mib = min(mib, alpineCap)
-        case .debian: mib = max(mib, debianFloor)
-        }
-        return mib
+        if distro == .alpine { mib = min(mib, alpineCap) }
+        return max(mib, floor)
+    }
+
+    /// kwemu's JIT (hot guest code compiled to WebAssembly): about 3x faster,
+    /// but about +70 MB at boot and +110 MB at peak (Node 24 measurement).
+    /// Off on iPad at the smallest memory size, where every MB counts (that
+    /// is also where a boot-time kill steps down to).
+    static func jitEnabled(idiom: Idiom, memoryMiB: Int) -> Bool {
+        !(idiom == .pad && memoryMiB <= floor)
     }
 
     /// What to boot with: the user's choice (nil = automatic) stepped down
@@ -53,7 +65,7 @@ enum MemoryPolicy {
         let base = userChoice ?? recommended
         guard stepDown > 0 else { return base }
         let ladder = options.filter { $0 < base }
-        guard !ladder.isEmpty else { return options[0] }
+        guard !ladder.isEmpty else { return floor }
         return ladder[max(0, ladder.count - stepDown)]
     }
 

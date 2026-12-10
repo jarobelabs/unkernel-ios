@@ -36,6 +36,8 @@ type Config = {
   memoryFallbackMiB: number[];
   /** Compressed swap in guest RAM (SDK zram option). */
   zram: boolean;
+  /** kwemu's JIT tier (native MemoryPolicy.jitEnabled: off on iPad at the smallest memory). */
+  jit: boolean;
   /** Terminal contents saved before iOS stopped the last machine (xterm serialize format), or null. */
   restoreScreen: string | null;
   /** The line shown under the restored contents. */
@@ -63,6 +65,7 @@ const config: Config = {
   forceTerminal: false,
   memoryFallbackMiB: [],
   zram: false,
+  jit: true,
   restoreScreen: null,
   restoreNote: null,
   debugAllocMiB: 0,
@@ -667,6 +670,7 @@ async function boot(): Promise<void> {
       ...(config.memoryMiB > 0 ? { memoryMiB: config.memoryMiB } : {}),
       memoryFallbackMiB: config.memoryFallbackMiB,
       ...(config.zram ? { zram: true } : {}),
+      jit: config.jit,
       consoleSize: { cols: term.cols, rows: term.rows },
       onProgress,
       log: (line: string) => log(line),

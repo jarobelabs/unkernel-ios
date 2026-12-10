@@ -68,6 +68,12 @@ final class VMController: NSObject {
     private(set) var pageLoads = 0
     /// A notice shown in the terminal and Settings after an automatic restart.
     private(set) var recoveryNote: String?
+    /// Kills that happened before the machine reported running, this launch.
+    private(set) var bootKills = 0
+    /// "During boot at 384 MiB, 9:41 PM" for Diagnostics.
+    private(set) var lastKillDescription: String?
+    /// Whether this boot runs kwemu's JIT (MemoryPolicy.jitEnabled).
+    private(set) var bootJIT = true
 
     @ObservationIgnored private var recovery = RecoveryPolicy()
     /// The last terminal snapshot from the page (xterm serialize format), kept to restore after a kill.
@@ -299,9 +305,10 @@ final class VMController: NSObject {
         forcedTerminal = false
         let memory = nextBootMemoryMiB
         bootMemoryMiB = memory
+        bootJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: memory)
         allocatedMemoryMiB = nil
         memoryFailures = []
-        appendLog("[app] boot: \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown))")
+        appendLog("[app] boot: \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown), JIT \(bootJIT ? "on" : "off"))")
         var restore: String?
         var note: String?
         if let pending = restoreNote {
@@ -321,6 +328,7 @@ final class VMController: NSObject {
             "memoryMiB": memory,
             "memoryFallbackMiB": MemoryPolicy.fallbacks(below: memory),
             "zram": MemoryPolicy.zram(for: resolved?.distro ?? .alpine),
+            "jit": bootJIT,
             "restoreScreen": restore ?? NSNull(),
             "restoreNote": note ?? NSNull(),
             "debugAllocMiB": debugAlloc,
@@ -633,30 +641,47 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
 
 extension VMController {
     /// iOS killed the web content process, almost always for memory (jetsam).
-    /// Restart once automatically, restoring the terminal's last contents; a
-    /// second kill within RecoveryPolicy.repeatWindow lowers guest RAM one step
-    /// for the next boot and waits for the user.
-    func handleProcessKill(simulated: Bool) {
+    /// During boot: boot again right away one memory step lower (at most
+    /// RecoveryPolicy.maxBootAttempts boots per launch). While running:
+    /// restart once with the same memory, restoring the terminal's contents; a
+    /// second kill within RecoveryPolicy.repeatWindow lowers memory one step
+    /// and waits for the user. See RecoveryPolicy.
+    func handleProcessKill(simulated: Bool, forceDuringBoot: Bool = false) {
+        let duringBoot = forceDuringBoot || phase != .running
         network.reset()
         loadAfterBlank = false
         processKills += 1
+        if duringBoot { bootKills += 1 }
         let used = allocatedMemoryMiB ?? bootMemoryMiB
-        appendLog("[app] web content process terminated\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM; kills this session: \(processKills)")
-        log.error("web content process terminated, guest RAM \(used ?? -1) MiB")
+        let when = duringBoot ? "while booting" : "while running"
+        appendLog("[app] web content process terminated \(when)\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM, JIT \(bootJIT ? "on" : "off"); kills this launch: \(processKills) (\(bootKills) during boot)")
+        log.error("web content process terminated \(when, privacy: .public), guest RAM \(used ?? -1) MiB")
+        lastKillDescription = "\(duringBoot ? "During boot" : "While running") at \(used.map { "\($0) MiB" } ?? "?"), \(Self.timeStamp())"
         let usedText = used.map { "up to \($0) MiB of guest RAM" } ?? "its guest RAM"
         let device = Self.gib(physicalMemory)
-        switch recovery.onKill(at: Date()) {
-        case .autoRestart:
-            let note = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
-            recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
-            restoreNote = note
+        let canStepDown = nextBootMemoryMiB > MemoryPolicy.floor
+        let decision = recovery.onKill(at: Date(), duringBoot: duringBoot, canStepDown: canStepDown)
+        settings.memoryStepDown = recovery.stepDown
+        let next = nextBootMemoryMiB
+        let nextJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: next) ? "" : ", JIT off"
+        switch decision {
+        case let .autoRestart(steppedDown):
+            if steppedDown {
+                recoveryNote = "iOS stopped the virtual machine while it was booting, for memory (it had \(usedText), device memory \(device)). Unkernel booted it again with \(next) MiB\(nextJIT)."
+                restoreNote = "— iOS stopped the machine while booting (out of memory, \(usedText)); booting again with \(next) MiB\(nextJIT) —"
+            } else {
+                recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
+                restoreNote = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
+            }
             load()
-        case let .showCard(stepDown):
-            settings.memoryStepDown = stepDown
-            let next = nextBootMemoryMiB
-            recoveryNote = "Memory lowered to \(next) MiB after repeated stops."
-            phase = .memoryStopped(message: "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). It happened again within two minutes, so Unkernel will start it with \(next) MiB next time. You can choose the memory size in Settings.")
-            restoreNote = "— iOS stopped the machine again (out of memory); restarted with \(next) MiB —"
+        case let .showCard(steppedDown):
+            let lowered = steppedDown ? "Unkernel will start it with \(next) MiB\(nextJIT) next time." : "It is already at the smallest memory size (\(next) MiB), so Unkernel stopped trying."
+            let what = duringBoot
+                ? "iOS stopped Unkernel's virtual machine while it was booting, because it ran out of memory. It had \(usedText) (device memory \(device)); this happened \(bootKills) time\(bootKills == 1 ? "" : "s") during boot."
+                : "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)), and it happened again within two minutes."
+            recoveryNote = steppedDown ? "Memory lowered to \(next) MiB after iOS stopped the machine \(duringBoot ? "during boot" : "repeatedly")." : "Stopped at the smallest memory size."
+            phase = .memoryStopped(message: "\(what) \(lowered) You can choose the memory size in Settings; closing other apps can help.")
+            restoreNote = "— iOS stopped the machine (out of memory\(duringBoot ? ", during boot" : "")); started again with \(next) MiB —"
         }
     }
 
@@ -682,7 +707,7 @@ extension VMController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, self.pageLoads == loads, self.phase == .running else { return }
-            self.handleProcessKill(simulated: true)
+            self.handleProcessKill(simulated: true, forceDuringBoot: Self.debugFlag("UKSimulateBootKill"))
         }
     }
     #endif

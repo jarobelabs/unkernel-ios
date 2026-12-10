@@ -275,51 +275,90 @@ stops, so a device report answers this.
 | Device memory | ≤3 GB | 4 GB | 6 GB | 8 GB | more |
 | --- | --- | --- | --- | --- | --- |
 | iPhone | 256 | 384 | 512 | 768 | 1024 |
-| iPad (one tier lower) | 256 | 256 | 384 | 512 | 768 |
+| iPad (conservative) | 256 | 256 | 256 | 384 | 512 |
 
-- Debian never goes below 384, for apt's headroom; unkernel.dev uses 512 on
-  phones.
-- Alpine never goes above 512; more only feeds the page cache.
+- iPad sizes are deliberately low. Build 8 died on an iPad while still
+  booting, and iPad web content processes share memory with multitasking and
+  Stage Manager.
+- The floor is 256 MiB for both distros. Debian and Alpine boot and run a
+  shell at 256 (Node measurement above).
+- Alpine never goes above 512, since more only feeds the page cache. On iPad
+  it simply follows the iPad tier.
 - `memoryFallbackMiB` lists every smaller option, so a failed allocation steps
   down instead of failing.
-- `zram: true` is on for both distros. It cannot raise the host footprint,
-  because the wasm memory is fixed. It costs nothing until the guest swaps,
-  and it turns guest out-of-memory kills (apt, compilers) into slower progress.
 - CPUs stay at 1: SMP needs a cross-origin isolated page, which WKWebView does
   not give custom-scheme pages (measured earlier).
 
-Settings › Memory offers Auto (with the recommendation for this device) or
-256–2048 MiB, applied at the next restart.
+**Boot-time costs beyond guest RAM**, checked in the SDK and measured in
+Node 24 (Debian, 384 MiB guest RAM):
 
-**Recovery.** When iOS kills the web content process:
-1. The app restarts the machine automatically, once. The page sends the
-   terminal's recent contents (`@xterm/addon-serialize`, last 1000 lines,
-   at most 1 MB) every 5 s when they change, and on backgrounding they are
-   written to Application Support. After the restart they reappear above a
-   dim "— iOS stopped the machine (out of memory …) —" line.
-2. `/data` is in IndexedDB and is synced every 20 s, and again on
+| Option | At the shell prompt | Workload time | Workload peak | Decision |
+| --- | --- | --- | --- | --- |
+| JIT on | 242 MB | 12 s | 370 MB | on, except iPad at 256 MiB |
+| JIT off | 171 MB | 39 s | 259 MB | |
+| JIT + zram | 247 MB | 15 s | 330 MB | zram on everywhere |
+
+The workload is a shell loop plus `ls -lR`, `find | sort | md5sum` and
+`gzip`; Alpine shows the same shape.
+
+- **JIT** (kwemu compiles hot guest code into small wasm modules, keeping up
+  to 2048 of them; the SDK offers only on/off, no cache size): about +70 MB at
+  boot, +110 MB at peak, and about 3× faster. It stays on except on iPad at
+  the smallest size, where every MB counts. A boot-time kill steps down to
+  exactly that size.
+- **zram** (`zram: true`): no measurable boot cost. The SDK documents that it
+  only takes memory for what is swapped out. Peak was lower under load, and
+  the host footprint can't grow past the fixed wasm memory anyway. It stays on.
+- **Data disk:** no `size` is passed. The bundled template is 17 KB of
+  kwsparse, and the disk lives in IndexedDB. Only blocks the guest dirtied are
+  held in page memory, and only until the next `sync()` (every 20 s). Nothing
+  to change.
+- **Distro image cache:** chunks are kept without eviction, at most the image
+  size (see above). It isn't configurable from outside the SDK.
+
+Settings › Memory offers Auto (with the recommendation for this device) or
+256–2048 MiB, applied at the next restart. Diagnostics shows the JIT state,
+kills during boot, and the last stop.
+
+**Recovery (`RecoveryPolicy.swift`).** When iOS kills the web content process:
+
+1. **During boot** (before the machine reports running): the app boots again
+   right away with guest RAM **one step lower**, and with the JIT off once it
+   reaches 256 on iPad. That's at most 3 boots per app launch. If the kill
+   happens at 256, or on the third boot, the app shows the "Out of memory"
+   card once, saying it happened during boot, instead of looping. The
+   step-down is a temporary override, shown in Settings with "Use the Chosen
+   Size Again".
+2. **While running:** the app restarts the machine once with the same memory.
+   The page sends the terminal's recent contents (`@xterm/addon-serialize`,
+   last 1000 lines, at most 1 MB) every 5 s when they change, and on
+   backgrounding they are written to Application Support. After the restart
+   they reappear above a dim "— iOS stopped the machine … —" line. A second
+   kill within two minutes lowers memory one step and shows the card
+   (Start Again / Open Settings).
+3. `/data` is in IndexedDB and is synced every 20 s, and again on
    backgrounding and on iOS memory warnings, so little is lost.
-3. A second kill within two minutes lowers guest RAM one step for the next
-   boot. This is a temporary override, shown in Settings with "Use the Chosen
-   Size Again". The app then shows an "Out of memory" card (Start Again /
-   Open Settings) instead of looping.
 
 Restart stops the kernel and loads about:blank before the new page, so the
 old guest RAM is gone before the new kernel allocates its own.
 
-Verified in the simulator: `kill -9` of the WebContent process auto-restarted
-the machine with the terminal restored. A second kill showed the card and
-stepped memory 1024 → 768.
+Verified in the simulator:
+- A real `kill -9` of the WebContent process while running auto-restarted the
+  machine with the terminal restored; a second kill showed the card and
+  stepped memory 1024 → 768.
+- On an iPad simulator, simulated boot-time kills stepped 512 → 384 → 256
+  automatically, then showed the card ("already at the smallest memory size").
 
 DEBUG-only switches:
-- `-UKSimulateMemoryKill SECONDS` takes the same path without a real kill.
+- `-UKSimulateMemoryKill SECONDS` takes the same path without a real kill;
+  add `-UKSimulateBootKill YES` to treat it as a boot-time kill.
 - `-UKDebugAllocMiB N` holds N MiB of touched wasm memory, standing in for
   guest RAM.
 - `-UKDebugCompileKernel YES` compiles the kernel to measure the compile
   footprint.
 - `-UKDebugRestartEvery SECONDS` presses Restart on a timer.
 
-**Not measured:** real iOS 27 jetsam limits, the footprint of a booted guest
+**Not measured:** real iOS 27 jetsam limits, the JIT and zram costs in WebKit (measured in Node only), the footprint of a booted guest
 in WebKit, and the iPad with a trackpad.
 
 ### Distributions
