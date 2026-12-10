@@ -14,6 +14,8 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, type BootProgress, type KernelInstance } from "unkernel/web";
 import { nativeBackend } from "./nativenet";
 import { sanitizeSize } from "./termsize";
+import { sanitizePaste } from "./paste";
+import { attachTouchSelection } from "./touchselect";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -114,6 +116,20 @@ if (textarea) {
     textarea.setAttribute(k, v);
   }
 }
+
+// Touch selection (long press, drag) for xterm, which only selects with a mouse.
+const touchSelection = attachTouchSelection(term, host, post);
+
+// A paste WebKit performs itself (⌘V, the keyboard's or edit menu's Paste)
+// takes the same path as every other paste: UK.paste -> sanitizePaste ->
+// term.paste. Capture phase on the host, so xterm's own paste listeners (on
+// its textarea and element) never see it and nothing is pasted twice.
+host.addEventListener("paste", (e) => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const text = e.clipboardData?.getData("text/plain") ?? "";
+  if (text) api.paste(text);
+}, { capture: true });
 
 let vm: KernelInstance | null = null;
 let ctrl = false;
@@ -226,8 +242,10 @@ const api = {
     setCtrl(on, false);
     term.focus();
   },
+  /** The only way pasted text reaches the guest (bracketed when the guest turned it on). */
   paste(text: string): void {
-    term.paste(text);
+    setCtrl(false);
+    term.paste(sanitizePaste(text));
     term.focus();
   },
   selection(): string {
@@ -241,6 +259,14 @@ const api = {
   },
   selectAll(): void {
     term.selectAll();
+  },
+  /** The keyboard bar's Select toggle: one-finger drags select instead of scrolling. */
+  setSelectMode(on: boolean): void {
+    touchSelection.setSelectMode(on);
+  },
+  /** Clears the selection and leaves selection mode (after a copy). */
+  clearSelection(): void {
+    touchSelection.clear();
   },
   setFontSize(px: number): void {
     if (!Number.isFinite(px) || px < 6 || px > 48) return;

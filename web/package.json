@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "license": "MIT",
+  "scripts": {
+    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=.test-build --out-extension:.js=.mjs --log-level=warning && node --test \".test-build/*.test.mjs\""
+  },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-serialize": "0.14.0",
