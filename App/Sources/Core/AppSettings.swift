@@ -41,6 +41,18 @@ final class AppSettings {
         didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
     }
 
+    /// Send crash reports, and let a shake open the bug report sheet (Sentry,
+    /// App/Sources/Telemetry). Takes effect immediately. Only does anything in
+    /// builds that have a Sentry DSN (TestFlight / App Store).
+    var sendDiagnostics: Bool {
+        didSet { defaults.set(sendDiagnostics, forKey: Keys.sendDiagnostics) }
+    }
+
+    /// A random UUID made on first launch and kept in UserDefaults: the only
+    /// user identifier sent with reports. Not derived from the device or the
+    /// user; deleting the app resets it.
+    let installationID: String
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.object(forKey: Keys.fontSize) as? Int
@@ -51,6 +63,13 @@ final class AppSettings {
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
+        sendDiagnostics = defaults.object(forKey: Keys.sendDiagnostics) as? Bool ?? true
+        if let stored = defaults.string(forKey: Keys.installationID), UUID(uuidString: stored) != nil {
+            installationID = stored
+        } else {
+            installationID = UUID().uuidString
+            defaults.set(installationID, forKey: Keys.installationID)
+        }
     }
 
     static func clampFontSize(_ size: Int) -> Int {
@@ -67,5 +86,7 @@ final class AppSettings {
         static let distro = "machine.distro"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
+        static let sendDiagnostics = "telemetry.sendDiagnostics"
+        static let installationID = "telemetry.installationID"
     }
 }

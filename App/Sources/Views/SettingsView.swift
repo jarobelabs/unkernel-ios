@@ -111,6 +111,20 @@ struct SettingsView: View {
                     NavigationLink("Log") { LogView() }
                 }
 
+                Section {
+                    Toggle("Send Diagnostics", isOn: $settings.sendDiagnostics)
+                        .accessibilityIdentifier("diagnostics-toggle")
+                        .onChange(of: settings.sendDiagnostics) { _, enabled in
+                            Telemetry.apply(enabled: enabled, installationID: settings.installationID)
+                        }
+                } header: {
+                    Text("Bug Reports")
+                } footer: {
+                    Text(Telemetry.isAvailable
+                         ? "Sends crash reports to the developer, and lets you shake the device to report a bug. Reports carry the app version, distribution, memory setting, device model and iOS version, and a random ID for this installation; never your name, email or terminal text."
+                         : "Bug reporting isn't available in this build.")
+                }
+
                 Section("About") {
                     NavigationLink("Acknowledgements") { AcknowledgementsView(info: info) }
                     Link(destination: URL(string: "https://unkernel.dev")!) {
