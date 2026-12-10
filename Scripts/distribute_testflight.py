@@ -130,14 +130,17 @@ def wait_for_build(
     )
 
 
-def internal_groups(client: AppStoreConnect, app_id: str) -> list[dict[str, Any]]:
+def internal_groups(
+    client: AppStoreConnect,
+    app_id: str,
+    create_name: str | None = None,
+) -> list[dict[str, Any]]:
     response = client.request(
         "GET",
         query_path(
             "/v1/betaGroups",
             {
                 "filter[app]": app_id,
-                "filter[isInternalGroup]": "true",
                 "fields[betaGroups]": "name,isInternalGroup,hasAccessToAllBuilds",
                 "limit": 200,
             },
@@ -148,9 +151,80 @@ def internal_groups(client: AppStoreConnect, app_id: str) -> list[dict[str, Any]
         for group in response.get("data", [])
         if group.get("attributes", {}).get("isInternalGroup") is True
     ]
-    if not groups:
+    if groups:
+        return groups
+    if not create_name:
         raise RuntimeError("No internal TestFlight groups exist for this app")
-    return groups
+
+    # A new app has no internal group yet: create one that receives every build.
+    created = client.request(
+        "POST",
+        "/v1/betaGroups",
+        {
+            "data": {
+                "type": "betaGroups",
+                "attributes": {
+                    "name": create_name,
+                    "isInternalGroup": True,
+                    "hasAccessToAllBuilds": True,
+                },
+                "relationships": {
+                    "app": {"data": {"type": "apps", "id": app_id}},
+                },
+            }
+        },
+    )
+    group = created["data"]
+    print(f"Created internal TestFlight group: {create_name} (id {group['id']})")
+    return [group]
+
+
+def ensure_tester(
+    client: AppStoreConnect,
+    app_id: str,
+    group: dict[str, Any],
+    email: str,
+) -> None:
+    """Put an App Store Connect user in an internal group (idempotent)."""
+    group_id = group["id"]
+    group_name = group.get("attributes", {}).get("name", group_id)
+    found = client.request(
+        "GET",
+        query_path("/v1/betaTesters", {"filter[email]": email, "limit": 1}),
+    ).get("data", [])
+    if found:
+        tester_id = found[0]["id"]
+        members = client.request(
+            "GET",
+            query_path(f"/v1/betaGroups/{group_id}/betaTesters", {"limit": 200}),
+        ).get("data", [])
+        if any(member.get("id") == tester_id for member in members):
+            print(f"Tester {email} is already in internal group: {group_name}")
+            return
+        client.request(
+            "POST",
+            f"/v1/betaGroups/{group_id}/relationships/betaTesters",
+            {"data": [{"type": "betaTesters", "id": tester_id}]},
+        )
+        print(f"Added existing tester {email} to internal group: {group_name}")
+        return
+
+    # Internal testers must already be App Store Connect users; the API links
+    # the user to a beta tester record when the email matches.
+    client.request(
+        "POST",
+        "/v1/betaTesters",
+        {
+            "data": {
+                "type": "betaTesters",
+                "attributes": {"email": email},
+                "relationships": {
+                    "betaGroups": {"data": [{"type": "betaGroups", "id": group_id}]},
+                },
+            }
+        },
+    )
+    print(f"Created tester {email} in internal group: {group_name}")
 
 
 def group_has_build(
@@ -209,6 +283,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--build-number", required=True)
+    parser.add_argument("--group-name", default="Internal Testers")
+    parser.add_argument(
+        "--tester-email",
+        action="append",
+        default=[],
+        help="ASC user email to put in the internal group (repeatable)",
+    )
     parser.add_argument("--timeout-seconds", type=int, default=45 * 60)
     parser.add_argument("--poll-seconds", type=int, default=20)
     return parser.parse_args()
@@ -229,6 +310,16 @@ def main() -> int:
         key_path=Path(required_environment("ASC_KEY_PATH")),
     )
     app_id = find_app(client, args.bundle_id)
+    # Group and testers first: they don't depend on build processing, so they
+    # are in place even if processing is slow.
+    groups = internal_groups(client, app_id, create_name=args.group_name)
+    failures = []
+    for email in args.tester_email:
+        try:
+            ensure_tester(client, app_id, groups[0], email)
+        except RuntimeError as error:
+            failures.append(f"tester {email}: {error}")
+            print(f"::warning::{error}", file=sys.stderr)
     build_id = wait_for_build(
         client,
         app_id,
@@ -236,9 +327,10 @@ def main() -> int:
         args.timeout_seconds,
         args.poll_seconds,
     )
-    groups = internal_groups(client, app_id)
     for group in groups:
         assign_build(client, group, build_id)
+    if failures:
+        raise RuntimeError("; ".join(failures))
     return 0
 
 

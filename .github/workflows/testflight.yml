@@ -261,6 +261,8 @@ jobs:
           security default-keychain -s "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN"
           echo "CI_SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "::add-mask::$KEYCHAIN_PASS"
+          echo "CI_SIGNING_KEYCHAIN_PASS=$KEYCHAIN_PASS" >> "$GITHUB_ENV"
           rm -f "$RUNNER_TEMP/ci-signing.p12"
 
       # Fails before archive if the p12 is Apple Development. Exports the
@@ -293,30 +295,42 @@ jobs:
             --project Unkernel.xcodeproj/project.pbxproj \
             --map "$RUNNER_TEMP/signing-map.json"
 
+      # Sign a throwaway binary first (retrying through keychain races) so a
+      # broken keychain fails fast with diagnostics instead of mid-archive.
+      - name: Probe CI signing keychain
+        run: Scripts/ci_keychain.sh probe
+
       - name: Archive (Release, Apple Distribution)
         run: |
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           echo "Build number: $BUILD_NUMBER"
-          # Several runners share this macOS user, so another repo's job can
-          # rewrite the user keychain search list mid-run ("no identity found" /
-          # errSecInternalComponent). Re-assert ours right before signing.
-          security list-keychains -d user -s "$CI_SIGNING_KEYCHAIN"
-          security default-keychain -s "$CI_SIGNING_KEYCHAIN"
-          xcodebuild archive \
-            -project Unkernel.xcodeproj \
-            -scheme Unkernel \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            DEVELOPMENT_TEAM=93ULHT2WRG \
-            OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          for attempt in 1 2 3; do
+            Scripts/ci_keychain.sh assert
+            rm -rf "$RUNNER_TEMP/Unkernel.xcarchive"
+            set +e
+            xcodebuild archive \
+              -project Unkernel.xcodeproj \
+              -scheme Unkernel \
+              -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              DEVELOPMENT_TEAM=93ULHT2WRG \
+              OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/archive.log"
+            status=${PIPESTATUS[0]}
+            set -e
+            [[ $status -eq 0 ]] && exit 0
+            grep -q -E "errSecInternalComponent|no identity found|unable to build chain" "$RUNNER_TEMP/archive.log" || exit $status
+            echo "::warning::archive hit a keychain race (attempt $attempt); retrying"
+            Scripts/ci_keychain.sh probe || true
+          done
+          exit 1
 
       # The generated exportOptions.plist is manual signing with
       # destination=upload, so this both exports the ipa and delivers it to
@@ -325,11 +339,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            # Several runners share this macOS user, so another repo's job can
-            # rewrite the user keychain search list mid-run ("no identity found" /
-            # errSecInternalComponent). Re-assert ours right before signing.
-            security list-keychains -d user -s "$CI_SIGNING_KEYCHAIN"
-            security default-keychain -s "$CI_SIGNING_KEYCHAIN"
+            Scripts/ci_keychain.sh assert
             rm -rf "$RUNNER_TEMP/export"
             set +e
             xcodebuild -exportArchive \
@@ -366,7 +376,9 @@ jobs:
           fi
           "$RUNNER_TEMP/ascenv/bin/python" Scripts/distribute_testflight.py \
             --bundle-id dev.jarobe.unkernel \
-            --build-number "$BUILD_NUMBER"
+            --build-number "$BUILD_NUMBER" \
+            --group-name "Internal Testers" \
+            --tester-email patrick@shuff.me
 
       - name: Clean up
         if: always()
