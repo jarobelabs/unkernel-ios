@@ -26,6 +26,10 @@ targets:
         excludes:
           - Web
           - Resources/Licenses
+          - PrivacyInfo.xcprivacy
+      # Apple's privacy manifest: must land in Copy Bundle Resources (bundle root).
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # Folder references: copied as directories, so the bundle has Web/ (served to
       # the web view at unkernel://app/) and Licenses/ (Acknowledgements).
       # App/Web is built by Scripts/build-web.sh and committed.
