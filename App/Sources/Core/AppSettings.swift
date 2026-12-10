@@ -23,6 +23,19 @@ final class AppSettings {
         didSet { defaults.set(networkEnabled, forKey: Keys.network) }
     }
 
+    /// Guest RAM in MiB chosen in Settings; nil = automatic (MemoryPolicy). Applies at the next boot.
+    var memoryChoice: Int? {
+        didSet {
+            defaults.set(memoryChoice ?? 0, forKey: Keys.memory)
+            if memoryChoice != oldValue { memoryStepDown = 0 }
+        }
+    }
+
+    /// Temporary steps below the chosen memory after repeated out-of-memory kills (RecoveryPolicy).
+    var memoryStepDown: Int {
+        didSet { defaults.set(memoryStepDown, forKey: Keys.memoryStepDown) }
+    }
+
     /// The distribution to boot. Applies at the next boot.
     var distro: Distro {
         didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
@@ -35,6 +48,9 @@ final class AppSettings {
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
         distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
+        let storedMemory = defaults.integer(forKey: Keys.memory)
+        memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
+        memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
     }
 
     static func clampFontSize(_ size: Int) -> Int {
@@ -49,5 +65,7 @@ final class AppSettings {
         static let persistData = "machine.persistData"
         static let network = "machine.network"
         static let distro = "machine.distro"
+        static let memory = "machine.memoryMiB"
+        static let memoryStepDown = "machine.memoryStepDown"
     }
 }

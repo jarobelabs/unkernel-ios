@@ -55,11 +55,35 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("Kernel", value: "unkernel \(info.unkernel)")
-                    LabeledContent("CPUs", value: "1")
-                    if let mib = vm.memoryMiB {
-                        LabeledContent("Memory", value: "\(mib) MiB")
+                    Picker("Memory", selection: memoryChoice) {
+                        Text("Auto (recommended: \(String(vm.recommendedMemoryMiB)) MiB)").tag(0)
+                        ForEach(MemoryPolicy.options, id: \.self) { mib in
+                            Text("\(String(mib)) MiB").tag(mib)
+                        }
                     }
+                    .accessibilityIdentifier("memory-picker")
+                    LabeledContent("Next Boot", value: "\(String(vm.nextBootMemoryMiB)) MiB")
+                    if settings.memoryStepDown > 0 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Lowered \(settings.memoryStepDown) step\(settings.memoryStepDown == 1 ? "" : "s") after iOS stopped the machine for memory.")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                            Button("Use the Chosen Size Again") { vm.resetMemoryStepDown() }
+                                .font(.footnote)
+                        }
+                    }
+                    if let note = vm.recoveryNote {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    LabeledContent("CPUs", value: "1")
+                } header: {
+                    Text("Memory")
+                } footer: {
+                    Text("Guest RAM for the virtual machine, applied at the next restart. Linux uses free RAM as cache, so the machine grows toward this size; more memory can make iOS stop the machine, especially on iPad. The machine runs on one CPU: several CPUs need a cross-origin isolated page, which WKWebView doesn't give pages served by an app.")
+                }
+
+                Section {
+                    LabeledContent("Kernel", value: "unkernel \(info.unkernel)")
                     Toggle("Keep Changes in /data", isOn: $settings.persistData)
                     Button("Erase Saved Data…", role: .destructive) { confirmErase = true }
                 } header: {
@@ -80,6 +104,10 @@ struct SettingsView: View {
                     if let ms = vm.bootMilliseconds {
                         LabeledContent("Boot Time", value: "\(ms) ms")
                     }
+                    LabeledContent("Device Memory", value: VMController.gib(vm.physicalMemory))
+                    LabeledContent("Guest RAM", value: memoryLine)
+                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills)")
+                    LabeledContent("Page Loads", value: "\(vm.pageLoads)")
                     NavigationLink("Log") { LogView() }
                 }
 
@@ -114,7 +142,10 @@ struct SettingsView: View {
 
     /// The environment facts worth showing, in a fixed order.
     private var diagnosticRows: [(String, String)] {
-        let env = Dictionary(vm.environment.map { ($0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
+        var env = Dictionary(vm.environment.map { ($0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
+        if let coarse = env["pointerCoarse"] {
+            env["pointers"] = "\(coarse) / \(env["pointerFine"] ?? "?") / \(env["anyPointerFine"] ?? "?")"
+        }
         let wanted: [(String, String)] = [
             ("JSPI (WebAssembly.Suspending)", "WebAssemblySuspending"),
             ("Secure Context", "isSecureContext"),
@@ -124,8 +155,25 @@ struct SettingsView: View {
             ("IndexedDB", "indexedDB"),
             ("Range Requests", "range"),
             ("Storage", "storage"),
+            ("SDK's Own Memory Guess (unused)", "sdkAutoMemory"),
+            ("SDK Sees a Mobile Device", "sdkIsMobile"),
+            ("Pointer coarse / fine / any-fine", "pointers"),
+            ("User Agent", "userAgent"),
         ]
         return wanted.compactMap { label, key in env[key].map { (label, $0) } }
+    }
+
+    private var memoryChoice: Binding<Int> {
+        Binding(
+            get: { settings.memoryChoice ?? 0 },
+            set: { settings.memoryChoice = $0 == 0 ? nil : $0 }
+        )
+    }
+
+    private var memoryLine: String {
+        let requested = vm.bootMemoryMiB.map { "\($0) MiB requested" } ?? "not booted"
+        let allocated = vm.allocatedMemoryMiB.map { ", \($0) MiB allocated" } ?? ""
+        return requested + allocated
     }
 
     static func bytes(_ n: Int) -> String {

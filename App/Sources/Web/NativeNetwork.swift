@@ -14,8 +14,8 @@ import os
 /// (main thread) anyway, and NWConnection does its I/O off-thread.
 @Observable
 final class NativeNetwork {
-    static let maxConnections = 256
-    static let maxOutstandingBytes = 1 << 20
+    static let maxConnections = 128
+    static let maxOutstandingBytes = 512 * 1024 // the guest TCP window is 256 KiB
     static let connectTimeout: TimeInterval = 20
     static let receiveChunk = 64 * 1024
 

@@ -21,7 +21,7 @@ struct UnkernelApp: App {
                 .tint(Theme.accent)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { vm.flush() }
+            if phase == .background { vm.enterBackground() }
         }
     }
 }

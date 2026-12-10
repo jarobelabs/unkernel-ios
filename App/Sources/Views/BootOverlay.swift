@@ -3,6 +3,8 @@ import SwiftUI
 /// Boot progress, and the halted / failed states with a restart button.
 struct BootOverlay: View {
     @Environment(VMController.self) private var vm
+    /// Opens Settings (memory size) from the out-of-memory card.
+    var openSettings: () -> Void = {}
 
     var body: some View {
         Group {
@@ -42,6 +44,31 @@ struct BootOverlay: View {
                             .multilineTextAlignment(.center)
                         restartButton
                     }
+                }
+            case let .memoryStopped(message):
+                card {
+                    VStack(spacing: 14) {
+                        Image(systemName: "memorychip")
+                            .font(.system(size: 34))
+                            .foregroundStyle(.orange)
+                        Text("Out of memory")
+                            .font(.headline)
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .textSelection(.enabled)
+                        restartButton
+                        Button {
+                            openSettings()
+                        } label: {
+                            Label("Open Settings", systemImage: "gearshape")
+                                .frame(minWidth: 160)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                    .accessibilityIdentifier("memory-card")
                 }
             case .running, .unsupported:
                 EmptyView()

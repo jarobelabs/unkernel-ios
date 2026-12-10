@@ -10,7 +10,8 @@
 import "./style.css";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { BootError, checkSupport, createKernel, type BootProgress, type KernelInstance } from "unkernel/web";
+import { SerializeAddon } from "@xterm/addon-serialize";
+import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, type BootProgress, type KernelInstance } from "unkernel/web";
 import { nativeBackend } from "./nativenet";
 import { sanitizeSize } from "./termsize";
 
@@ -27,6 +28,18 @@ type Config = {
   network: boolean;
   /** DEBUG builds only (native sets it from -UKForceTerminal): show the terminal even without JSPI. */
   forceTerminal: boolean;
+  /** Smaller sizes to try if allocating memoryMiB fails (native MemoryPolicy). */
+  memoryFallbackMiB: number[];
+  /** Compressed swap in guest RAM (SDK zram option). */
+  zram: boolean;
+  /** Terminal contents saved before iOS stopped the last machine (xterm serialize format), or null. */
+  restoreScreen: string | null;
+  /** The line shown under the restored contents. */
+  restoreNote: string | null;
+  /** DEBUG only: allocate and touch this much WebAssembly memory in terminal-only mode (leak probe). */
+  debugAllocMiB: number;
+  /** DEBUG only: compile unkernel.wasm in terminal-only mode (measures JSC's compile footprint). */
+  debugCompileKernel: boolean;
 };
 
 declare global {
@@ -44,6 +57,12 @@ const config: Config = {
   distro: "debian",
   network: false,
   forceTerminal: false,
+  memoryFallbackMiB: [],
+  zram: false,
+  restoreScreen: null,
+  restoreNote: null,
+  debugAllocMiB: 0,
+  debugCompileKernel: false,
   ...(window.UK_CONFIG ?? {}),
 };
 if (!/^[a-z0-9]+$/.test(config.distro)) config.distro = "alpine";
@@ -65,7 +84,8 @@ const term = new Terminal({
   fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
   fontSize: config.fontSize,
   cursorBlink: true,
-  scrollback: 5000,
+  // ~12 bytes per cell: 3000 lines x 120 columns is about 4 MB.
+  scrollback: 3000,
   allowProposedApi: false,
   macOptionIsMeta: true,
   theme: {
@@ -82,6 +102,8 @@ const term = new Terminal({
 });
 const fit = new FitAddon();
 term.loadAddon(fit);
+const serializer = new SerializeAddon();
+term.loadAddon(serializer);
 const host = document.getElementById("term")!;
 term.open(host);
 
@@ -225,6 +247,24 @@ const api = {
     term.options.fontSize = px;
     scheduleRefit(0);
   },
+  /** The terminal's recent contents (for restoring them after iOS stops the machine). */
+  snapshot(): string {
+    return snapshotScreen();
+  },
+  /** Stops the machine and drops everything before the page is replaced (Restart). */
+  async shutdown(): Promise<void> {
+    stopTimers();
+    if (vm) {
+      try {
+        await Promise.race([vm.sync(), new Promise((r) => setTimeout(r, 3000))]);
+      } catch { /* best effort */ }
+      try { vm.stop(); } catch { /* already stopped */ }
+      vm = null;
+    }
+    net?.close?.();
+    debugMemory = null;
+    debugModule = null;
+  },
   /** Native calls this once a size change (rotation, keyboard) has settled. */
   refit(): void {
     scheduleRefit(0);
@@ -332,8 +372,83 @@ async function environment(): Promise<Record<string, unknown>> {
     storage,
     persisted,
     deviceMemory: (navigator as unknown as Record<string, unknown>).deviceMemory ?? null,
+    // What the SDK would pick on its own (the app overrides it; see MemoryPolicy.swift).
+    sdkAutoMemory: autoMemoryMiB(),
+    sdkIsMobile: isMobile(),
+    pointerCoarse: matchMedia("(pointer: coarse)").matches,
+    pointerFine: matchMedia("(pointer: fine)").matches,
+    anyPointerFine: matchMedia("(any-pointer: fine)").matches,
+    memoryRequestedMiB: config.memoryMiB,
     hardwareConcurrency: navigator.hardwareConcurrency,
   };
+}
+
+// --- keeping state through a jetsam ------------------------------------------------------
+// iOS may kill the web content process for memory at any moment; native then
+// restarts it. The data disk is flushed every 20 s so little is lost (the
+// guest's ext4 journal covers the rest), and the terminal's recent contents
+// go to native every 5 s (when they changed) to be shown again after the restart.
+
+const SNAPSHOT_MS = 5000;
+const SYNC_MS = 20000;
+const SNAPSHOT_MAX = 1 << 20;
+let screenDirty = false;
+let snapshotTimer: ReturnType<typeof setInterval> | undefined;
+let syncTimer: ReturnType<typeof setInterval> | undefined;
+let debugMemory: WebAssembly.Memory | null = null;
+term.onWriteParsed(() => { screenDirty = true; });
+
+function snapshotScreen(): string {
+  for (const rows of [1000, 400, 100, 0]) {
+    const data = serializer.serialize({ scrollback: rows });
+    if (data.length <= SNAPSHOT_MAX) return data;
+  }
+  return "";
+}
+
+function startTimers(): void {
+  stopTimers();
+  snapshotTimer = setInterval(() => {
+    if (!screenDirty) return;
+    screenDirty = false;
+    post({ type: "screen", data: snapshotScreen() });
+  }, SNAPSHOT_MS);
+  syncTimer = setInterval(() => {
+    vm?.sync().catch((e: unknown) => log(`[host] periodic sync: ${(e as Error)?.message ?? e}`));
+  }, SYNC_MS);
+}
+
+function stopTimers(): void {
+  clearInterval(snapshotTimer);
+  clearInterval(syncTimer);
+}
+
+function restoreEarlierScreen(): void {
+  if (!config.restoreScreen) return;
+  term.write(config.restoreScreen);
+  term.write(`\r\n\x1b[0m${DIM}${config.restoreNote ?? "— machine restarted —"}${OFF}\r\n\r\n`);
+}
+
+/** DEBUG leak probe: hold N MiB of touched wasm memory, like a guest's RAM. */
+function debugAllocate(mib: number): void {
+  if (!(mib > 0)) return;
+  const pages = Math.ceil((mib * 1048576) / 65536);
+  debugMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+  const bytes = new Uint8Array(debugMemory.buffer);
+  for (let i = 0; i < bytes.length; i += 4096) bytes[i] = 1;
+  term.write(`[debug] holding ${mib} MiB of touched WebAssembly memory\r\n$ `);
+}
+
+let debugModule: WebAssembly.Module | null = null;
+/** DEBUG: compile (not run) the kernel, keeping the module, to measure what compiling costs. */
+async function debugCompile(): Promise<void> {
+  const t0 = performance.now();
+  try {
+    debugModule = await WebAssembly.compileStreaming(fetch("unkernel.wasm"));
+    term.write(`[debug] compiled unkernel.wasm in ${Math.round(performance.now() - t0)} ms\r\n$ `);
+  } catch (e) {
+    term.write(`[debug] compile failed: ${(e as Error).message}\r\n$ `);
+  }
 }
 
 // --- DEBUG network self-test (forced terminal mode only) ----------------------------------
@@ -391,9 +506,12 @@ function onProgress(p: BootProgress): void {
     case "compiled":
       log(`[host] compiled in ${p.ms} ms (memory64: ${p.memory64})`);
       break;
-    case "memory":
-      stage("memory", "Allocating memory");
+    case "memory": {
+      const m = p as unknown as { mib?: number; requestedMiB?: number; failures?: string[] };
+      post({ type: "memory", mib: m.mib ?? null, requestedMiB: m.requestedMiB ?? null, failures: m.failures ?? [] });
+      stage("memory", `Allocating ${m.mib ?? "?"} MiB of memory`);
       break;
+    }
     case "instantiate":
       stage("instantiate", "Starting the kernel");
       break;
@@ -406,6 +524,7 @@ function onProgress(p: BootProgress): void {
 }
 
 async function boot(): Promise<void> {
+  restoreEarlierScreen();
   stage("check", "Checking WebAssembly support");
   const env = await environment();
   post({ type: "environment", env });
@@ -420,6 +539,9 @@ async function boot(): Promise<void> {
       term.write("[debug] terminal-only mode: keys echo locally, no kernel runs.\r\n$ ");
       post({ type: "running", ms: 0, stats: {}, forced: true, distro: config.distro });
       term.focus();
+      debugAllocate(config.debugAllocMiB);
+      if (config.debugCompileKernel) void debugCompile();
+      startTimers();
       if (net) void netSelfTest(net);
     }
     return;
@@ -437,7 +559,10 @@ async function boot(): Promise<void> {
       disks: config.persist ? [{ kind: "data", template: "bundled" }] : [],
       // One CPU on this thread: SMP needs a worker plus cross-origin isolation, and worker mode is experimental.
       cpus: 1,
+      // Always set by the app (MemoryPolicy.swift); the SDK's own guess is wrong in WKWebView.
       ...(config.memoryMiB > 0 ? { memoryMiB: config.memoryMiB } : {}),
+      memoryFallbackMiB: config.memoryFallbackMiB,
+      ...(config.zram ? { zram: true } : {}),
       consoleSize: { cols: term.cols, rows: term.rows },
       onProgress,
       log: (line: string) => log(line),
@@ -454,12 +579,14 @@ async function boot(): Promise<void> {
   vm.onOutput((bytes) => term.write(bytes));
   refit();
   const stats = api.stats();
+  startTimers();
   post({ type: "running", ms: Math.round(performance.now() - t0), stats, distro: config.distro, image: (vm as unknown as { distro?: { image?: string; name?: string } }).distro ?? null, network: !!net });
   term.focus();
 
   const result = await vm.exited;
   const r = result as unknown as { code?: number; kind?: string; reason?: string };
   term.write(`\r\n${DIM}[machine ${r.kind ?? "stopped"}${r.code !== undefined ? `, code ${r.code}` : ""}]${OFF}\r\n`);
+  stopTimers();
   post({ type: "exited", code: r.code ?? null, kind: r.kind ?? null, reason: r.reason ?? null });
   vm = null;
 }

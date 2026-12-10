@@ -31,6 +31,11 @@ struct AcknowledgementsView: View {
                     row("xterm.js", "MIT · \(info.xterm)")
                 }
                 NavigationLink {
+                    LicenseTextView(title: "xterm.js serialize addon", preamble: "@xterm/addon-serialize \(info.xtermAddonSerialize ?? "") — keeps the terminal's contents across a restart.\nhttps://github.com/xtermjs/xterm.js", file: "xterm-addon-serialize-LICENSE.txt")
+                } label: {
+                    row("xterm.js serialize addon", "MIT · \(info.xtermAddonSerialize ?? "")")
+                }
+                NavigationLink {
                     LicenseTextView(title: "xterm.js fit addon", preamble: "@xterm/addon-fit \(info.xtermAddonFit)\nhttps://github.com/xtermjs/xterm.js", file: "xterm-addon-fit-LICENSE.txt")
                 } label: {
                     row("xterm.js fit addon", "MIT · \(info.xtermAddonFit)")

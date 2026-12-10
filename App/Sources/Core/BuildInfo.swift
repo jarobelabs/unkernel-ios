@@ -12,6 +12,7 @@ struct BuildInfo: Decodable, Sendable {
     var distroImage: String
     var xterm: String
     var xtermAddonFit: String
+    var xtermAddonSerialize: String?
     /// Every distro the release offers (from its distros.json); the bundle holds their images.
     var distros: [DistroEntry]?
 
@@ -31,7 +32,7 @@ struct BuildInfo: Decodable, Sendable {
         unkernel: "unknown", unkernelTag: "unknown", unkernelCommit: "unknown",
         unkernelSource: "https://github.com/pithings/unkernel",
         unkernelRelease: "https://github.com/pithings/unkernel/releases",
-        distro: "debian", distroImage: "debian", xterm: "unknown", xtermAddonFit: "unknown", distros: nil
+        distro: "debian", distroImage: "debian", xterm: "unknown", xtermAddonFit: "unknown", xtermAddonSerialize: nil, distros: nil
     )
 
     static func load(from webRoot: URL) -> BuildInfo {

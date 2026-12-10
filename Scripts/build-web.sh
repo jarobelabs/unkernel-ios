@@ -95,10 +95,21 @@ cp "$WEB/node_modules/unkernel/LICENSE" "$LICENSES/unkernel-LICENSE.txt"
 cp "$WEB/node_modules/unkernel/LICENSE-MIT" "$LICENSES/unkernel-LICENSE-MIT.txt"
 cp "$WEB/node_modules/@xterm/xterm/LICENSE" "$LICENSES/xterm-LICENSE.txt"
 cp "$WEB/node_modules/@xterm/addon-fit/LICENSE" "$LICENSES/xterm-addon-fit-LICENSE.txt"
+# @xterm/addon-serialize is MIT ("license" in its package.json) but its npm
+# package carries no LICENSE file; it lives in the xterm.js repository, whose
+# LICENSE covers it.
+{
+  echo "@xterm/addon-serialize — MIT, part of the xterm.js repository"
+  echo "(https://github.com/xtermjs/xterm.js/tree/master/addons/addon-serialize)."
+  echo "The npm package ships no LICENSE file; this is the xterm.js repository's LICENSE:"
+  echo
+  cat "$WEB/node_modules/@xterm/xterm/LICENSE"
+} > "$LICENSES/xterm-addon-serialize-LICENSE.txt"
 cp "$CACHE/THIRD-PARTY.md" "$LICENSES/unkernel-THIRD-PARTY.md"
 
 xterm_version="$(node -p "require('$WEB/node_modules/@xterm/xterm/package.json').version")"
 fit_version="$(node -p "require('$WEB/node_modules/@xterm/addon-fit/package.json').version")"
+serialize_version="$(node -p "require('$WEB/node_modules/@xterm/addon-serialize/package.json').version")"
 cat > "$OUT/build-info.json" <<JSON
 {
   "unkernel": "$UNKERNEL_VERSION",
@@ -113,7 +124,8 @@ cat > "$OUT/build-info.json" <<JSON
     process.stdout.write(JSON.stringify(d.map(({ name, file, size, sha256, image }) => ({ name, file, size, sha256, image }))));
   "),
   "xterm": "$xterm_version",
-  "xtermAddonFit": "$fit_version"
+  "xtermAddonFit": "$fit_version",
+  "xtermAddonSerialize": "$serialize_version"
 }
 JSON
 

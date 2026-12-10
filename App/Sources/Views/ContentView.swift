@@ -17,7 +17,7 @@ struct ContentView: View {
                     TerminalContainer(hostView: vm.hostView)
                         .ignoresSafeArea(.keyboard)
                         .onAppear { vm.startIfNeeded() }
-                    BootOverlay()
+                    BootOverlay(openSettings: { showSettings = true })
                 }
                 if let toast {
                     Text(toast)

@@ -18,6 +18,8 @@ final class VMController: NSObject {
         case unsupported(problems: [String])
         case failed(message: String)
         case halted(message: String)
+        /// iOS killed the web content process (out of memory) twice in a row; waiting for the user.
+        case memoryStopped(message: String)
     }
 
     private(set) var phase: Phase = .starting
@@ -37,6 +39,29 @@ final class VMController: NSObject {
     private(set) var bootNetwork = false
     /// DEBUG -UKForceTerminal: terminal-only mode without a kernel.
     private(set) var forcedTerminal = false
+
+    // Memory (MemoryPolicy, RecoveryPolicy): what this boot asked for and got.
+    /// Guest RAM requested for this boot.
+    private(set) var bootMemoryMiB: Int?
+    /// What the SDK actually allocated (it steps down through the fallbacks if allocation fails).
+    private(set) var allocatedMemoryMiB: Int?
+    private(set) var memoryFailures: [String] = []
+    /// iOS memory warnings received while this app ran.
+    private(set) var memoryWarnings = 0
+    /// Web content process kills (out of memory) in this app session.
+    private(set) var processKills = 0
+    /// Page loads (boots) in this app session: rotation must never add one.
+    private(set) var pageLoads = 0
+    /// A notice shown in the terminal and Settings after an automatic restart.
+    private(set) var recoveryNote: String?
+
+    @ObservationIgnored private var recovery = RecoveryPolicy()
+    /// The last terminal snapshot from the page (xterm serialize format), kept to restore after a kill.
+    @ObservationIgnored private var lastScreen: String?
+    /// Set when the next load should restore `lastScreen` under this note.
+    @ObservationIgnored private var restoreNote: String?
+    /// Waiting for about:blank to finish before loading the page (Restart releases the old page first).
+    @ObservationIgnored private var loadAfterBlank = false
 
     /// The guest's sockets (web/src/nativenet.ts ⇄ NativeNetwork).
     let network = NativeNetwork()
@@ -92,6 +117,57 @@ final class VMController: NSObject {
         network.sendLookup = { [weak self] req, addresses, code in
             self?.callPageInOrder("window.UKNet?.resolved(req, addresses, code)", ["req": req, "addresses": addresses, "code": code])
         }
+
+        recovery = RecoveryPolicy(stepDown: settings.memoryStepDown)
+        lastScreen = Self.loadSavedScreen()
+        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    // MARK: - Memory
+
+    /// Physical memory of this device.
+    var physicalMemory: UInt64 { ProcessInfo.processInfo.physicalMemory }
+
+    var idiom: MemoryPolicy.Idiom { UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone }
+
+    /// The automatic guest RAM for this device and the chosen distro.
+    var recommendedMemoryMiB: Int {
+        MemoryPolicy.recommendedMiB(physicalMemory: physicalMemory, idiom: idiom, distro: bootDistro ?? settings.distro)
+    }
+
+    /// What the next boot will use.
+    var nextBootMemoryMiB: Int {
+        MemoryPolicy.effectiveMiB(recommended: recommendedMemoryMiB, userChoice: settings.memoryChoice, stepDown: settings.memoryStepDown)
+    }
+
+    /// Clears the temporary step-down after repeated memory kills.
+    func resetMemoryStepDown() {
+        recovery.reset()
+        settings.memoryStepDown = 0
+    }
+
+    @objc private func memoryWarning() {
+        memoryWarnings += 1
+        appendLog("[app] iOS memory warning #\(memoryWarnings) (guest RAM \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?"))")
+        log.notice("memory warning")
+        // Nothing drastic: make sure the data disk is flushed in case iOS escalates.
+        flush()
+    }
+
+    private static var savedScreenURL: URL? {
+        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("terminal-snapshot.txt")
+    }
+
+    private static func loadSavedScreen() -> String? {
+        guard let url = savedScreenURL, let data = try? Data(contentsOf: url), data.count <= 1 << 20 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Writes the latest terminal snapshot to Application Support (on background).
+    func saveScreen() {
+        guard let screen = lastScreen, let url = Self.savedScreenURL else { return }
+        try? Data(screen.utf8).write(to: url, options: .atomic)
     }
 
     #if DEBUG
@@ -119,13 +195,22 @@ final class VMController: NSObject {
         load()
     }
 
-    /// Restarts the machine: flushes the data disk, then reloads the page,
-    /// which frees the old kernel's memory and boots a new one.
+    /// Restarts the machine: flushes the data disk and stops the kernel, then
+    /// replaces the page with about:blank before loading a fresh one, so the
+    /// old guest RAM is released before the new kernel allocates its own
+    /// (never two machines in one process).
     func reboot() {
         Task {
-            await runPage("return await window.UK?.sync?.()")
-            load()
+            await runPage("await window.UK?.shutdown?.()")
+            loadReleasingOldPage()
         }
+    }
+
+    private func loadReleasingOldPage() {
+        network.reset()
+        phase = .starting
+        loadAfterBlank = true
+        webView.loadHTMLString("<!doctype html><title>restarting</title>", baseURL: nil)
     }
 
     /// Forgets the persistent data disk (the guest's saved changes) and reboots.
@@ -145,8 +230,22 @@ final class VMController: NSObject {
         Task { await runPage("return await window.UK?.sync?.()") }
     }
 
+    /// Leaving the foreground: flush the disk and keep the terminal's contents.
+    func enterBackground() {
+        flush()
+        Task {
+            if let screen = await callPage("return window.UK?.snapshot?.() ?? null") as? String, !screen.isEmpty {
+                lastScreen = screen
+            }
+            saveScreen()
+        }
+    }
+
     private func load() {
+        loadAfterBlank = false
         network.reset()
+        pageLoads += 1
+        log.notice("page load #\(self.pageLoads)")
         phase = .starting
         ctrlActive = false
         hostView.bar.setControlActive(false)
@@ -176,10 +275,34 @@ final class VMController: NSObject {
         if let note = distroNote { appendLog("[app] \(note)") }
         bootNetwork = settings.networkEnabled
         forcedTerminal = false
+        let memory = nextBootMemoryMiB
+        bootMemoryMiB = memory
+        allocatedMemoryMiB = nil
+        memoryFailures = []
+        appendLog("[app] boot: \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown))")
+        var restore: String?
+        var note: String?
+        if let pending = restoreNote {
+            restore = lastScreen
+            note = pending
+            restoreNote = nil
+        }
+        var debugAlloc = 0
+        var debugCompile = false
+        #if DEBUG
+        debugAlloc = UserDefaults.standard.integer(forKey: "UKDebugAllocMiB")
+        debugCompile = Self.debugFlag("UKDebugCompileKernel")
+        #endif
         let config: [String: Any] = [
             "fontSize": settings.fontSize,
             "persist": settings.persistData,
-            "memoryMiB": 0,
+            "memoryMiB": memory,
+            "memoryFallbackMiB": MemoryPolicy.fallbacks(below: memory),
+            "zram": MemoryPolicy.zram(for: resolved?.distro ?? .alpine),
+            "restoreScreen": restore ?? NSNull(),
+            "restoreNote": note ?? NSNull(),
+            "debugAllocMiB": debugAlloc,
+            "debugCompileKernel": debugCompile,
             "distro": (resolved?.distro ?? .alpine).rawValue,
             "network": settings.networkEnabled,
             "forceTerminal": Self.forceTerminal,
@@ -318,6 +441,10 @@ final class VMController: NSObject {
             }
             bootImage = bootDistro.flatMap { BuildInfo.load(from: AppSchemeHandler.bundledWebRoot).image(of: $0) }
             phase = .running
+            #if DEBUG
+            scheduleSimulatedMemoryKill()
+            scheduleDebugRestart()
+            #endif
             appendLog("[app] running \(bootDistro?.rawValue ?? "?") after \(bootMilliseconds ?? 0) ms, network \(bootNetwork ? "on" : "off")")
         case "exited":
             let kind = message["kind"] as? String
@@ -328,6 +455,13 @@ final class VMController: NSObject {
             } else {
                 phase = .halted(message: kind == "reboot" ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
             }
+        case "memory":
+            allocatedMemoryMiB = (message["mib"] as? NSNumber)?.intValue
+            memoryFailures = message["failures"] as? [String] ?? []
+            memoryMiB = allocatedMemoryMiB
+            appendLog("[app] guest RAM allocated: \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?") of \((message["requestedMiB"] as? NSNumber)?.intValue ?? 0) requested\(memoryFailures.isEmpty ? "" : "; failed: " + memoryFailures.joined(separator: "; "))")
+        case "screen":
+            if let data = message["data"] as? String, !data.isEmpty { lastScreen = data }
         case "error":
             let text = message["message"] as? String ?? "Unknown error"
             appendLog("[error] \(text)")
@@ -397,10 +531,78 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
         phase = .failed(message: error.localizedDescription)
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // Restart: the old page (and its guest RAM) is gone; boot the new one.
+        if loadAfterBlank { load() }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        handleProcessKill(simulated: false)
+    }
+}
+
+extension VMController {
+    /// iOS killed the web content process, almost always for memory (jetsam).
+    /// Restart once automatically, restoring the terminal's last contents; a
+    /// second kill within RecoveryPolicy.repeatWindow lowers guest RAM one step
+    /// for the next boot and waits for the user.
+    func handleProcessKill(simulated: Bool) {
         network.reset()
-        appendLog("[app] web content process terminated")
-        phase = .failed(message: "iOS stopped the virtual machine, most likely because it used too much memory.")
+        loadAfterBlank = false
+        processKills += 1
+        let used = allocatedMemoryMiB ?? bootMemoryMiB
+        appendLog("[app] web content process terminated\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM; kills this session: \(processKills)")
+        log.error("web content process terminated, guest RAM \(used ?? -1) MiB")
+        let usedText = used.map { "up to \($0) MiB of guest RAM" } ?? "its guest RAM"
+        let device = Self.gib(physicalMemory)
+        switch recovery.onKill(at: Date()) {
+        case .autoRestart:
+            let note = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
+            recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
+            restoreNote = note
+            load()
+        case let .showCard(stepDown):
+            settings.memoryStepDown = stepDown
+            let next = nextBootMemoryMiB
+            recoveryNote = "Memory lowered to \(next) MiB after repeated stops."
+            phase = .memoryStopped(message: "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). It happened again within two minutes, so Unkernel will start it with \(next) MiB next time. You can choose the memory size in Settings.")
+            restoreNote = "— iOS stopped the machine again (out of memory); restarted with \(next) MiB —"
+        }
+    }
+
+    #if DEBUG
+    /// DEBUG -UKDebugRestartEvery SECONDS: press Restart that long after each boot (leak checks).
+    private func scheduleDebugRestart() {
+        let delay = UserDefaults.standard.double(forKey: "UKDebugRestartEvery")
+        guard delay > 0 else { return }
+        let loads = pageLoads
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, self.pageLoads == loads, self.phase == .running else { return }
+            self.reboot()
+        }
+    }
+
+    /// DEBUG -UKSimulateMemoryKill SECONDS: pretend iOS killed the web content
+    /// process that many seconds after each boot (exercises recovery + backoff).
+    private func scheduleSimulatedMemoryKill() {
+        let delay = UserDefaults.standard.double(forKey: "UKSimulateMemoryKill")
+        guard delay > 0 else { return }
+        let loads = pageLoads
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, self.pageLoads == loads, self.phase == .running else { return }
+            self.handleProcessKill(simulated: true)
+        }
+    }
+    #endif
+
+    static func gib(_ bytes: UInt64) -> String {
+        String(format: "%.1f GB", Double(bytes) / Double(1 << 30))
+    }
+
+    private static func timeStamp() -> String {
+        Date().formatted(date: .omitted, time: .shortened)
     }
 }
 
