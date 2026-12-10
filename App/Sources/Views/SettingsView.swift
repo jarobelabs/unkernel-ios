@@ -111,6 +111,18 @@ struct SettingsView: View {
                     NavigationLink("Log") { LogView() }
                 }
 
+                Section {
+                    Toggle("Share Crash Reports", isOn: $settings.shareCrashReports)
+                        .accessibilityIdentifier("crash-reports-toggle")
+                    Link(destination: URL(string: "https://unkernel.jarobe.dev/privacy")!) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("Sends anonymous crash reports to help fix bugs. They are not linked to you. Applies at the next launch. Shake the device to send feedback; nothing is sent until you tap Send.")
+                }
+
                 Section("About") {
                     NavigationLink("Acknowledgements") { AcknowledgementsView(info: info) }
                     Link(destination: URL(string: "https://unkernel.dev")!) {

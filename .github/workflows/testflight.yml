@@ -313,7 +313,12 @@ jobs:
       - name: Probe CI signing keychain
         run: Scripts/ci_keychain.sh probe
 
+      # SENTRY_DSN (project unkernel-ios) is passed here only: test builds have
+      # no DSN, so they never start Sentry. A DSN is not a secret, so it is a repo
+      # or org variable.
       - name: Archive (Release, Apple Distribution)
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
         run: |
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
@@ -330,6 +335,7 @@ jobs:
               -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              SENTRY_DSN="${SENTRY_DSN:-}" \
               DEVELOPMENT_TEAM=93ULHT2WRG \
               OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
               -allowProvisioningUpdates \

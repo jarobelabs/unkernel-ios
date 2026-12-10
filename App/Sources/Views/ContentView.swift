@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showRebootConfirm = false
     @State private var toast: String?
+    @State private var feedback: FeedbackDraft?
 
     var body: some View {
         NavigationStack {
@@ -47,6 +48,14 @@ struct ContentView: View {
             }
         }
         .onAppear { vm.startIfNeeded() }
+        // A shake only presents the sheet; nothing goes to Sentry until Send.
+        .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { note in
+            guard Telemetry.isEnabled, feedback == nil, !showSettings else { return }
+            feedback = FeedbackDraft.capture(note.object as? UIWindow)
+        }
+        .sheet(item: $feedback) { draft in
+            FeedbackSheet(draft: draft)
+        }
     }
 
     @ToolbarContentBuilder

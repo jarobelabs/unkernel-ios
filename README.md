@@ -21,7 +21,8 @@ unsupported iOS versions.
 
 | Path | What |
 | --- | --- |
-| `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Core/` (pure logic, unit-tested) |
+| `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Telemetry/` (the only Sentry code: options, shake-to-send feedback sheet), `Core/` (pure logic, unit-tested) |
+| `App/PrivacyInfo.xcprivacy` | Privacy manifest; must match the App Store Connect App Privacy label (see "Privacy / crash reports") |
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (4 MB), `build-info.json`, `SHA256SUMS`; plus **`debian.erofs` (78 MB, gitignored, fetched by `Scripts/fetch-distros.sh`)** |
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script) |
 | `App/Resources/Assets.xcassets` | App icon (made by `Scripts/make-icon.swift`), accent and launch colors |
@@ -422,6 +423,53 @@ DEBUG builds only (`#if DEBUG`, absent from Release):
 - `-UKShowKeyboardBar YES` keeps the bar visible without a software keyboard.
 - `-UKStartURL` loads the page from another origin.
 
+## Privacy / crash reports
+
+The App Privacy label (scenario B) declares exactly three data types, **all not
+linked to the user and not used for tracking**: Crash Data, Other Diagnostic
+Data, and Other User Content (feedback the user chooses to send).
+`App/PrivacyInfo.xcprivacy` lists the same three (a unit test checks it), plus
+UserDefaults with reason `CA92.1`. Sentry ships its own manifest for its
+required-reason APIs. If the label changes, change the manifest, the test and
+`Telemetry.swift` together.
+
+Sentry (`sentry-cocoa`, pinned exactly in `project.yml`, core `Sentry` product
+only) is configured in `App/Sources/Telemetry/Telemetry.swift`. The decisions
+that can be tested live in `App/Sources/Core/TelemetryPolicy.swift`.
+
+| Option | Value | Why (label) |
+| --- | --- | --- |
+| DSN | `SentryDSN = $(SENTRY_DSN)` in Info.plist, empty by default | Only CI's archive step sets `SENTRY_DSN` (repo/org variable, project `unkernel-ios`). With no DSN the SDK never starts, so local, test and UI-test builds send nothing |
+| `sendDefaultPii` | `false` | No IP, device name or user fields |
+| user | never set from app data; `beforeSend` sets `event.user = nil` | The SDK otherwise adds an installation id as `user.id` (Device ID / Identifiers are not declared) |
+| `device_app_hash` | removed from the app context | Per-installation hash |
+| `enableAutoSessionTracking` | `false` | Release-health sessions carry an installation id (`did`) |
+| `tracesSampleRate`, auto-performance, UIViewController, user-interaction, network, file I/O, Core Data tracing | `0` / `false` | Performance Data is not declared |
+| profiling | not configured | Performance Data |
+| `sessionReplay` session / on-error rate | `0` / `0` | Replays could show terminal text |
+| `enableAppHangTracking` | `false` | Not declared |
+| `attachScreenshot`, `attachViewHierarchy` | `false` | Automatic screenshots could show terminal text |
+| `enableNetworkBreadcrumbs`, `enableCaptureFailedRequests` | `false` | No URLs (Browsing History) |
+| `enableAutoBreadcrumbTracking` | `false` | Only the app's fixed breadcrumbs: app lifecycle, memory warning, VM state (allowlisted again in `beforeBreadcrumb` and `beforeSend`) |
+| logs | off (SDK default, never enabled) | Not declared |
+| `enableCrashHandler`, `enableWatchdogTerminationTracking` | Settings › Privacy › **Share Crash Reports** (default on, applies at next launch) | Crash Data, opt-out |
+
+Nothing from the terminal (scrollback, xterm serialize output, keyboard input),
+the Log view, the data disk or `/data` is ever passed to Sentry.
+
+**Feedback.** Shaking the device opens a "Send Feedback" sheet (only when the
+SDK is running). The shake captures a screenshot that stays in memory only; the
+sheet shows it with a Remove button and says screenshots can include terminal
+text. There is a message field only (no name, no email). Nothing is sent until
+the user taps **Send**, which calls `SentrySDK.capture(feedback:)`; Cancel
+discards everything. Feedback is sent even with Share Crash Reports off.
+sentry-cocoa 8.57.3 does not run `beforeSend` for feedback, so the feedback path
+sets an empty `User()` on the scope (serialized as `{}`; it stops the SDK's
+installation-id fallback) and strips `device_app_hash` itself.
+
+**Server side.** "Prevent storing of IP addresses" is on for the `unkernel-ios`
+Sentry project, so the ingest IP is not stored either.
+
 ## Licensing
 
 `App/Web/unkernel.wasm` is Linux plus unkernel's
@@ -466,7 +514,9 @@ are in `Scripts/` (Python):
   7. Clean up the key, keychain, venv and DerivedData.
 
 Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
-`APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD`.
+`APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD`. Variable:
+`SENTRY_DSN` (passed only to the archive step; if it is unset the build ships
+with Sentry off).
 
 The app has no App Groups or other entitlements. The ASC API cannot create app
 groups, so adding one would need a manual developer-portal step. The bundle ID

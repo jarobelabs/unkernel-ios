@@ -41,12 +41,19 @@ final class AppSettings {
         didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
     }
 
+    /// Send anonymous crash reports (App Privacy: Crash Data, not linked). Default on, so crash
+    /// reporting is opt-out. Telemetry reads it once at launch, so it applies at the next launch.
+    var shareCrashReports: Bool {
+        didSet { defaults.set(shareCrashReports, forKey: Keys.shareCrashReports) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.object(forKey: Keys.fontSize) as? Int
         fontSize = Self.clampFontSize(stored ?? Self.defaultFontSize)
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
+        shareCrashReports = defaults.object(forKey: Keys.shareCrashReports) as? Bool ?? true
         distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
@@ -67,5 +74,6 @@ final class AppSettings {
         static let distro = "machine.distro"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
+        static let shareCrashReports = "privacy.shareCrashReports"
     }
 }

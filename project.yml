@@ -16,6 +16,17 @@ settings:
     DEVELOPMENT_TEAM: 93ULHT2WRG
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
+    # Sentry DSN for project unkernel-ios (jarobe org). Empty by default, so local,
+    # test and UI-test builds never start the SDK; only the TestFlight archive step
+    # in CI passes SENTRY_DSN. See README, "Privacy / crash reports".
+    SENTRY_DSN: ""
+
+# Crash reports and shake-to-send feedback. Pinned exactly; only the core `Sentry`
+# product is linked (no SentrySwiftUI, no replay/profiling add-ons).
+packages:
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 8.57.3
 
 targets:
   Unkernel:
@@ -35,6 +46,9 @@ targets:
       - path: App/Resources/Licenses
         type: folder
         buildPhase: resources
+    dependencies:
+      - package: Sentry
+        product: Sentry
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jarobe.unkernel
@@ -49,6 +63,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
         ITSAppUsesNonExemptEncryption: false
+        # Empty unless CI's archive step sets SENTRY_DSN; empty = Sentry never starts.
+        SentryDSN: $(SENTRY_DSN)
         # The guest's own TCP connections go out through Network.framework
         # (NativeNetwork); a guest program may reach hosts on the local network.
         NSLocalNetworkUsageDescription: Programs you run in the Linux virtual machine (ssh, curl, git) can connect to computers on your local network.
@@ -76,6 +92,9 @@ targets:
     sources:
       - Tests/UnkernelTests
       - App/Sources/Core
+      # The app's privacy manifest, so a test can check it matches the App Privacy label.
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

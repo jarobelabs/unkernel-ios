@@ -1,0 +1,132 @@
+import Foundation
+import Sentry
+import UIKit
+
+/// The only code that talks to Sentry. Every option is set to match App Privacy scenario B:
+/// Crash Data, Other Diagnostic Data and Other User Content (feedback the user chose to send),
+/// none linked to the user, none used for tracking. The pure rules live in TelemetryPolicy.
+///
+/// Never pass terminal text, xterm buffer/serialize output, Log view lines, the data disk or
+/// files from /data into anything here.
+enum Telemetry {
+    /// True once the SDK started (a DSN was built in). Debug, test and UI-test builds have none.
+    private(set) static var isEnabled = false
+
+    static func start(settings: AppSettings) {
+        let dsn = (Bundle.main.object(forInfoDictionaryKey: "SentryDSN") as? String)?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        guard !dsn.isEmpty, !dsn.hasPrefix("$(") else { return }
+        let crashReports = settings.shareCrashReports
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = info["CFBundleShortVersionString"] as? String ?? "0"
+        let build = info["CFBundleVersion"] as? String ?? "0"
+
+        SentrySDK.start { options in
+            options.dsn = dsn
+            options.releaseName = "dev.jarobe.unkernel@\(version)+\(build)"
+            options.dist = build
+
+            // Linked to you / Device ID / Identifiers: none declared.
+            options.sendDefaultPii = false              // no IP, device name or user fields
+            options.enableAutoSessionTracking = false   // release-health sessions carry an installation id ("did")
+
+            // Performance Data / Product Interaction: not declared.
+            options.tracesSampleRate = 0
+            options.enableAutoPerformanceTracing = false
+            options.enableUIViewControllerTracing = false
+            options.enableUserInteractionTracing = false
+            options.enableNetworkTracking = false
+            options.enableFileIOTracing = false
+            options.enableCoreDataTracing = false
+            options.enableAppHangTracking = false
+            // Profiling: profiling APIs are left unconfigured, so nothing is profiled.
+            // Session Replay (Other User Content beyond what the user sends): off.
+            options.sessionReplay.sessionSampleRate = 0
+            options.sessionReplay.onErrorSampleRate = 0
+            // Logs: the SDK's log capture is off by default and is never turned on.
+
+            // Other User Content: no automatic screenshots or view hierarchy (could show terminal text).
+            options.attachScreenshot = false
+            options.attachViewHierarchy = false
+            // Browsing History / Other Diagnostic Data: no URLs or failed requests.
+            options.enableNetworkBreadcrumbs = false
+            options.enableCaptureFailedRequests = false
+            // Only the app's own fixed breadcrumbs (TelemetryPolicy.Breadcrumb).
+            options.enableAutoBreadcrumbTracking = false
+
+            // Crash Data: only while "Share Crash Reports" is on (read at launch).
+            options.enableCrashHandler = crashReports
+            options.enableWatchdogTerminationTracking = crashReports
+
+            // @Sendable: the SDK calls these on its own queues, not the main actor.
+            options.beforeSend = { @Sendable event in
+                Telemetry.scrub(event, crashReportsEnabled: crashReports)
+            }
+            options.beforeBreadcrumb = { @Sendable crumb in
+                TelemetryPolicy.allowsBreadcrumb(category: crumb.category, message: crumb.message) ? crumb : nil
+            }
+        }
+        isEnabled = true
+
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { record(.memoryWarning) }
+        }
+    }
+
+    /// Adds one of the app's fixed breadcrumbs. Free text can't be passed in.
+    static func record(_ breadcrumb: TelemetryPolicy.Breadcrumb) {
+        guard isEnabled else { return }
+        let crumb = Sentry.Breadcrumb(level: .info, category: breadcrumb.category)
+        crumb.message = breadcrumb.message
+        SentrySDK.addBreadcrumb(crumb)
+    }
+
+    /// Sends feedback the user wrote. Called only from the feedback sheet's Send button.
+    /// No name, no email, no user; the screenshot only if the user kept it.
+    static func sendFeedback(message: String, screenshot: Data?) {
+        guard isEnabled else { return }
+        // sentry-cocoa 8.57.3 does not run beforeSend for feedback (SentryClient.prepareEvent
+        // skips it), and it fills user.id with an installation id whenever the scope has no
+        // user. So scrub here instead: an empty User (no id, no fields) serializes to `{}` and
+        // stops that fallback; it identifies nobody. Also drop the crash integration's
+        // device_app_hash from the scope's app context.
+        SentrySDK.configureScope { scope in
+            scope.setUser(User())
+            let context = scope.serialize()["context"] as? [String: Any]
+            if var app = context?["app"] as? [String: Any] {
+                for key in TelemetryPolicy.identifyingAppContextKeys { app.removeValue(forKey: key) }
+                scope.setContext(value: app, key: "app")
+            }
+        }
+        let feedback = SentryFeedback(
+            message: message,
+            name: nil,
+            email: nil,
+            source: .custom,
+            associatedEventId: nil,
+            attachments: screenshot.map { [$0] }
+        )
+        SentrySDK.capture(feedback: feedback)
+    }
+
+    /// beforeSend: drops what the label doesn't declare and strips identifiers.
+    nonisolated static func scrub(_ event: Event, crashReportsEnabled: Bool) -> Event? {
+        let isCrash = event.level == .fatal
+            || event.exceptions?.contains { $0.mechanism?.handled?.boolValue == false } == true
+        let kind = TelemetryPolicy.kind(eventType: event.type, isCrash: isCrash)
+        guard TelemetryPolicy.shouldSend(kind: kind, crashReportsEnabled: crashReportsEnabled) else { return nil }
+
+        // The SDK fills user.id with an installation id when no user is set: remove it.
+        event.user = TelemetryPolicy.sanitize(user: event.user)
+        if var app = event.context?["app"] {
+            for key in TelemetryPolicy.identifyingAppContextKeys { app.removeValue(forKey: key) }
+            event.context?["app"] = app
+        }
+        event.breadcrumbs = event.breadcrumbs?.filter {
+            TelemetryPolicy.allowsBreadcrumb(category: $0.category, message: $0.message)
+        }
+        return event
+    }
+}
