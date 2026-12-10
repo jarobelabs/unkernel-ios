@@ -89,6 +89,12 @@ jobs:
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
+      # debian.erofs (78 MB) is not in git: download it from the pinned unkernel
+      # release and verify its SHA-256 before the project (and its folder
+      # reference to App/Web) is generated.
+      - name: Fetch distro images
+        run: Scripts/fetch-distros.sh
+
       # The .xcodeproj is generated and gitignored, so CI must always regenerate.
       - name: Generate Xcode project
         run: xcodegen generate
@@ -147,8 +153,9 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
 
       # The scheme's test action runs UnkernelTests (asset server, ranges, MIME
-      # types, settings). CODE_SIGNING_ALLOWED=NO: a simulator test build
-      # neither has nor needs a provisioning profile.
+      # types, geometry, distros, settings) and UnkernelUITests (rotation with
+      # the keyboard bar, ~50 s, DEBUG -UKForceTerminal bypass). CODE_SIGNING_ALLOWED=NO:
+      # a simulator test build neither has nor needs a provisioning profile.
       - name: Build and test
         run: |
           set -euo pipefail
@@ -198,6 +205,12 @@ jobs:
 
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      # debian.erofs (78 MB) is not in git: download it from the pinned unkernel
+      # release and verify its SHA-256 before the project (and its folder
+      # reference to App/Web) is generated.
+      - name: Fetch distro images
+        run: Scripts/fetch-distros.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
