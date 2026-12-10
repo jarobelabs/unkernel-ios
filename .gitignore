@@ -12,3 +12,4 @@ __pycache__/
 *.pyc
 App/Web/debian.erofs
 App/Web/*.part
+appstore-screenshots/
