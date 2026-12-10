@@ -18,24 +18,16 @@ struct SettingsView: View {
                     .onChange(of: settings.fontSize) { _, _ in vm.applyFontSize() }
                 }
 
-                Section {
-                    Picker("Linux Distribution", selection: $settings.distro) {
-                        ForEach(Distro.allCases) { distro in
-                            Text(distro == .default ? "\(distro.displayName) (default)" : distro.displayName)
-                                .tag(distro)
-                        }
+                Section("Distribution") {
+                    if let machine = vm.machines.active {
+                        LabeledContent(machine.name, value: machine.distro.displayName)
                     }
-                    .accessibilityIdentifier("distro-picker")
-                    if let running = vm.bootDistro {
-                        LabeledContent("Running", value: vm.bootImage.map { "\(running.displayName) · \($0)" } ?? running.displayName)
+                    if let image = vm.bootImage {
+                        LabeledContent("Running Image", value: image)
                     }
                     if let note = vm.distroNote {
                         Text(note).font(.footnote).foregroundStyle(.orange)
                     }
-                } header: {
-                    Text("Distribution")
-                } footer: {
-                    Text("Applies at the next restart. Each distribution keeps its own changes on the persistent disk (/data/distros/<name>/), so switching back finds them again.")
                 }
 
                 Section {
@@ -85,7 +77,11 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Kernel", value: "unkernel \(info.unkernel)")
                     Toggle("Keep Changes in /data", isOn: $settings.persistData)
+                    if let note = vm.dataDiskNote {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
                     Button("Erase Saved Data…", role: .destructive) { confirmErase = true }
+                        .disabled(vm.machines.active == nil || vm.transitioning)
                 } header: {
                     Text("Machine")
                 } footer: {

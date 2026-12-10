@@ -9,7 +9,7 @@ struct UnkernelApp: App {
     init() {
         let settings = AppSettings()
         _settings = State(initialValue: settings)
-        _vm = State(initialValue: VMController(settings: settings))
+        _vm = State(initialValue: VMController(settings: settings, machines: MachineStore()))
     }
 
     var body: some Scene {

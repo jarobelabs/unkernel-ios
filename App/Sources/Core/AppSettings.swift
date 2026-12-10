@@ -36,18 +36,12 @@ final class AppSettings {
         didSet { defaults.set(memoryStepDown, forKey: Keys.memoryStepDown) }
     }
 
-    /// The distribution to boot. Applies at the next boot.
-    var distro: Distro {
-        didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
-    }
-
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.object(forKey: Keys.fontSize) as? Int
         fontSize = Self.clampFontSize(stored ?? Self.defaultFontSize)
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
-        distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
@@ -64,7 +58,6 @@ final class AppSettings {
         static let fontSize = "terminal.fontSize"
         static let persistData = "machine.persistData"
         static let network = "machine.network"
-        static let distro = "machine.distro"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
     }

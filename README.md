@@ -49,7 +49,7 @@ xcodebuild test -project Unkernel.xcodeproj -scheme Unkernel \
 The Xcode build needs no Node: `App/Web/` is committed except `debian.erofs`,
 which `Scripts/fetch-distros.sh` downloads from the pinned unkernel release
 (public GitHub asset, checked against its SHA-256). Without it the app still
-builds and boots Alpine, and says so in Settings › Distribution. The app is
+builds, and you can create and boot an Alpine machine from Machines. The app is
 about 100 MB with both images.
 
 ### Rebuilding the web bundle
@@ -250,15 +250,11 @@ in WebKit, and the iPad with a trackpad.
 
 ### Distributions
 
-Debian 13 is the default, as on unkernel.dev; Alpine 3.24 is the alternative
-(Settings › Distribution, applied at the next restart). Both images are
-bundled and served by the scheme handler with Range support. The SDK reads them
-lazily: `Data(contentsOf:options: .alwaysMapped)` maps the 78 MB file, and only
-the ranges the guest touches are paged in. A Range probe against
-`debian.erofs` returns `206 bytes 1024-1031/77791232` in the simulator. Each
-distro keeps its own changes on the persistent disk under
-`/data/distros/<name>/`. If `debian.erofs` is missing from a dev build, the app
-boots Alpine and shows why.
+Debian 13 is the default. Choose Debian or Alpine 3.24 when creating a
+machine. Both images are served by the scheme handler with Range support.
+The SDK reads them lazily: `Data(contentsOf:options: .alwaysMapped)` maps the
+78 MB Debian file, and WebKit reads the ranges the guest touches. If an
+image is missing, the app reports it and keeps the machine's chosen distro.
 
 ### Network
 
@@ -300,18 +296,17 @@ the site. Instead it implements the SDK's pluggable `NetBackend`
   `does-not-exist.invalid` to `ENOTFOUND`. Throughput on a real device is not
   measured yet.
 
-Persistence: the SDK's data disk (`{ kind: "data", template: "bundled" }`) is
-stored in the page origin's IndexedDB in the default (persistent)
-`WKWebsiteDataStore`. The root file system's changes and `/data` survive
-restarts. If the disk cannot be opened, the SDK falls back to memory and logs
-why (Settings › Diagnostics › Log). Settings can turn persistence off (applies
-at the next restart) or erase the disk.
+The Machines list supports creating, renaming, switching and deleting machines.
+The catalog and selection survive relaunch. Each new machine has a persistent
+WebKit data store keyed by its UUID. The machine migrated from a single-machine
+install keeps the default store so its original IndexedDB disk remains accessible.
+Terminal snapshots are also keyed by machine UUID. Deleting a machine or using
+Settings › Erase Saved Data clears that machine's disk and terminal snapshot.
 
-Lifecycle: Restart flushes the disk (`vm.sync()`) and then reloads the page,
-which frees the old kernel's memory. A guest `reboot` reloads automatically,
-at most 3 times a minute. `poweroff` shows a "Start Again" card. If iOS kills
-the web content process (memory pressure), the app shows an error card. Going
-to the background flushes the disk.
+Switching machines and restarting flush the disk, stop the guest, retire the page
+and close its sockets before booting a fresh web view. A guest `reboot` uses the
+same path, at most three times a minute. `poweroff` shows a Start Again card.
+Going to the background flushes the disk.
 
 ### Serving the web build: custom scheme, not a loopback server
 
@@ -375,10 +370,10 @@ transport-independent for that reason. DEBUG builds accept
   private class swap that used to hide it was removed (see below).
 - Hardware keyboards: xterm handles keys, including Ctrl and Cmd-V paste.
   App shortcuts: ⌘+ / ⌘− / ⌘0 change the text size, ⌘. sends Esc.
-- Toolbar: smaller and larger text (saved in UserDefaults), and a menu with
+- Toolbar: Machines, smaller and larger text (saved in UserDefaults), and a menu with
   Paste, Copy (the selection, or the screen if nothing is selected), Copy
   Screen, Show Keyboard and Restart Machine.
-- Settings: text size, distro picker and the running image, network toggle and
+- Settings: text size, the selected distro and running image, network toggle and
   live counters, machine info (kernel version, CPUs, memory), Keep Changes
   toggle, Erase Saved Data, diagnostics (JSPI,
   secure context, isolation, workers, IndexedDB, Range, storage, boot time,

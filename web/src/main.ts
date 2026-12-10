@@ -252,18 +252,17 @@ const api = {
     return snapshotScreen();
   },
   /** Stops the machine and drops everything before the page is replaced (Restart). */
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<boolean> {
     stopTimers();
+    const saved = await this.sync();
     if (vm) {
-      try {
-        await Promise.race([vm.sync(), new Promise((r) => setTimeout(r, 3000))]);
-      } catch { /* best effort */ }
       try { vm.stop(); } catch { /* already stopped */ }
       vm = null;
     }
     net?.close?.();
     debugMemory = null;
     debugModule = null;
+    return saved;
   },
   /** Native calls this once a size change (rotation, keyboard) has settled. */
   refit(): void {
