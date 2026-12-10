@@ -92,6 +92,9 @@ jobs:
           if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
             find "$GITHUB_WORKSPACE/.build" -depth -delete
           fi
+          # DerivedData left by cancelled test jobs (see "Create test simulator").
+          find "$HOME/Library/Developer/Xcode/DerivedData" -maxdepth 1 -name 'UnkernelCI-*' \
+            -mmin +180 -exec rm -rf {} + 2>/dev/null || true
           df -h / | tail -1
 
       - name: Show Xcode version
@@ -162,6 +165,14 @@ jobs:
           echo "runtime=$runtime device_type=$device_type"
           udid="$(xcrun simctl create "Unkernel CI ${GITHUB_RUN_ID}" "$device_type" "$runtime")"
           echo "CI_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          # DerivedData must live on the internal disk, not under the runner's
+          # work folder (/Volumes/Projects, an external drive). The simulator's
+          # xctest process loads UnkernelTests.xctest straight from DerivedData,
+          # and since the Mac mini rebooted that open() on the external volume
+          # blocks forever (a privacy/volume-access check nobody can answer), so
+          # the runner "timed out while preparing to run tests". The UI test
+          # runner is installed into the simulator, so it was unaffected.
+          echo "CI_DERIVED_DATA=$HOME/Library/Developer/Xcode/DerivedData/UnkernelCI-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
 
@@ -189,7 +200,7 @@ jobs:
             -project Unkernel.xcodeproj \
             -scheme Unkernel \
             -destination "platform=iOS Simulator,id=$CI_SIMULATOR_UDID" \
-            -derivedDataPath .build \
+            -derivedDataPath "$CI_DERIVED_DATA" \
             CODE_SIGNING_ALLOWED=NO
 
           run_tests() {
@@ -200,7 +211,7 @@ jobs:
               -project Unkernel.xcodeproj \
               -scheme Unkernel \
               -destination "platform=iOS Simulator,id=$CI_SIMULATOR_UDID" \
-              -derivedDataPath .build \
+              -derivedDataPath "$CI_DERIVED_DATA" \
               -parallel-testing-enabled NO \
               -collect-test-diagnostics never \
               -resultBundlePath "$RUNNER_TEMP/tests-$1.xcresult" \
@@ -245,6 +256,9 @@ jobs:
             xcrun simctl delete "$CI_SIMULATOR_UDID" || true
           fi
           rm -rf "$RUNNER_TEMP"/tests-*.xcresult "$RUNNER_TEMP"/tests-*.log
+          if [[ -n "${CI_DERIVED_DATA:-}" && -d "$CI_DERIVED_DATA" ]]; then
+            find "$CI_DERIVED_DATA" -depth -delete
+          fi
           if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
             find "$GITHUB_WORKSPACE/.build" -depth -delete
           fi
