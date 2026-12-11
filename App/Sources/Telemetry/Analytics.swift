@@ -40,6 +40,13 @@ enum Analytics {
         cfg.timeoutIntervalForRequest = 5
         cfg.timeoutIntervalForResource = 8
         cfg.waitsForConnectivity = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.httpAdditionalHeaders = [
+            "User-Agent": AnalyticsPolicy.fixedUserAgent,
+            "Accept-Language": AnalyticsPolicy.fixedAcceptLanguage,
+        ]
         session = URLSession(configuration: cfg)
         send(.appLaunched)
     }
@@ -65,6 +72,8 @@ enum Analytics {
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(AnalyticsPolicy.fixedUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(AnalyticsPolicy.fixedAcceptLanguage, forHTTPHeaderField: "Accept-Language")
         session.dataTask(with: request) { _, _, _ in
             Task { @MainActor in
                 sending = false

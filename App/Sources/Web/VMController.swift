@@ -97,6 +97,8 @@ final class VMController: NSObject {
     @ObservationIgnored private var retiringNavigation: WKNavigation?
     @ObservationIgnored private var retirement: CheckedContinuation<Void, any Error>?
     @ObservationIgnored private var pageTerminated = false
+    @ObservationIgnored private var userActivityMarkedGood = false
+    @ObservationIgnored private var latestProbeResult: MemoryProbeResult?
 
     /// The guest's sockets (web/src/nativenet.ts ⇄ NativeNetwork).
     let network = NativeNetwork()
@@ -181,23 +183,27 @@ final class VMController: NSObject {
     var recommendedMemoryMiB: Int {
         let distro = machines.active?.distro ?? .default
         let key = memoryHistoryKey(distro: distro, jitEnabled: true)
-        let good = settings.historyEntry(for: key, appBuild: Self.appBuild)?.lastGoodMiB
-        return MemoryPolicy.recommendedMiB(physicalMemory: physicalMemory, idiom: idiom, distro: distro, lastGoodMiB: good)
+        let history = settings.historyEntry(for: key, appBuild: Self.appBuild)
+        return MemoryPolicy.recommendedMiB(
+            physicalMemory: physicalMemory, idiom: idiom, distro: distro,
+            lastGoodMiB: history?.lastGoodMiB, lastBadMiB: history?.lastBad?.mib
+        )
     }
 
     /// What the next boot will use.
     var nextBootMemoryMiB: Int {
-        MemoryPolicy.effectiveMiB(recommended: recommendedMemoryMiB, userChoice: settings.memoryChoice, stepDown: settings.memoryStepDown)
+        MemoryPolicy.effectiveMiB(
+            recommended: recommendedMemoryMiB, userChoice: settings.memoryChoice,
+            recoveryMiB: settings.recoveryMiB
+        )
     }
 
-    /// Clears the temporary step-down after repeated memory kills.
-    func resetMemoryStepDown() {
+    /// Clears the temporary recovery ceiling after repeated memory kills.
+    func resetMemoryRecovery() {
         recovery.reset()
-        settings.memoryStepDown = 0
+        settings.recoveryMiB = nil
         if let machine = machines.active {
-            settings.recoveryJITDisabledKeys.remove(settings.jitRecoveryKey(
-                deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro
-            ))
+            settings.clearJITRecovery(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro)
         }
     }
 
@@ -301,7 +307,10 @@ final class VMController: NSObject {
 
     func reboot() {
         guard machines.active != nil else { return }
-        recordVMStopped(reason: "restart", classification: "user")
+        recordUserStopIfActive()
+        cancelProbe()
+        bootKills = 0
+        recovery.resetBootKills()
         transition {}
     }
 
@@ -320,6 +329,8 @@ final class VMController: NSObject {
 
     func switchTo(_ id: UUID) {
         guard id != machines.activeID else { return }
+        recordUserStopIfActive()
+        cancelProbe()
         transition { try self.machines.setActive(id: id) }
     }
 
@@ -334,6 +345,8 @@ final class VMController: NSObject {
     }
 
     func deleteMachine(_ id: UUID) {
+        recordUserStopIfActive()
+        cancelProbe()
         transition {
             try self.machines.delete(id: id)
             try await self.finishPendingDeletions()
@@ -504,6 +517,8 @@ final class VMController: NSObject {
         lastHeartbeat = nil
         bootEstimatedPeak = nil
         bootTouchedPeak = nil
+        userActivityMarkedGood = false
+        latestProbeResult = nil
         installConfigScript(for: machine)
         webView.load(URLRequest(url: Self.startURL))
     }
@@ -528,7 +543,7 @@ final class VMController: NSObject {
             && !settings.recoveryJITDisabledKeys.contains(jitKey)
         allocatedMemoryMiB = nil
         memoryFailures = []
-        appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown), JIT \(bootJIT ? "on" : "off"))")
+        appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), recovery ceiling \(settings.recoveryMiB.map(String.init) ?? "none"), JIT \(bootJIT ? "on" : "off"))")
         var restore: String?
         var note: String?
         if let pending = restoreNote {
@@ -557,6 +572,7 @@ final class VMController: NSObject {
             "network": settings.networkEnabled,
             "forceTerminal": Self.forceTerminal,
             "memoryProbe": probeRequested,
+            "memoryProbePass": nextProbePass.rawValue,
         ]
         let json = (try? JSONSerialization.data(withJSONObject: config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let controller = webView.configuration.userContentController
@@ -777,6 +793,11 @@ final class VMController: NSObject {
             guestReady = true
             guestReadyAt = Date()
             bootPhase = .ready
+            bootKills = 0
+            recovery.resetBootKills()
+            if let distro = bootDistro {
+                settings.clearJITRecovery(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro)
+            }
             let bootMS = (message["ms"] as? NSNumber)?.intValue ?? bootMilliseconds ?? 0
             appendLog("[app] guest ready after \(bootMS) ms (\(message["reason"] as? String ?? "signal"))")
             if let distro = bootDistro {
@@ -789,17 +810,22 @@ final class VMController: NSObject {
             }
             scheduleLastGood()
         case "userActivity":
+            guard !userActivityMarkedGood, phase == .running, let ready = guestReadyAt,
+                  Date().timeIntervalSince(ready) >= RecoveryPolicy.minimumUserActivityRun else { return }
+            userActivityMarkedGood = true
             markCurrentMemoryGood()
         case "exited":
             let kind = message["kind"] as? String
             let code = message["code"] as? Int
             appendLog("[app] exited kind=\(kind ?? "-") code=\(code.map(String.init) ?? "-")")
-            if kind == "reboot", allowGuestReboot() {
-                recordVMStopped(reason: "guest_exit", classification: "user")
+            let classification = TerminationClassifier.guestExitClassification(kind: kind).rawValue
+            let rebooted = TerminationClassifier.guestExitIsReboot(kind: kind, code: code)
+            if rebooted, allowGuestReboot() {
+                recordVMStopped(reason: "guest_exit", classification: classification)
                 transition {}
             } else {
-                recordVMStopped(reason: "guest_exit", classification: "user")
-                phase = .halted(message: kind == "reboot" ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
+                recordVMStopped(reason: "guest_exit", classification: classification)
+                phase = .halted(message: rebooted ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
             }
         case "memory":
             allocatedMemoryMiB = (message["mib"] as? NSNumber)?.intValue
@@ -819,15 +845,23 @@ final class VMController: NSObject {
             settings.persistProbeProgress(pass: pass, reachedMiB: reached)
         case "probeFinished":
             guard let result = MemoryProbeResult.parse(message) else { return }
+            latestProbeResult = result
             settings.finishProbe(result)
             Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": result.survived])
-            if result.pass == .flooded {
+        case "probeEnded":
+            guard probeRequested, let result = latestProbeResult else { return }
+            if result.pass == .idle, result.survived {
+                transition(recovering: true) {}
+            } else {
                 probeRequested = false
-                phase = .halted(message: "Memory probe finished. Idle and terminal-flood results are in Diagnostics.")
+                phase = .halted(message: result.survived
+                    ? "Memory probe finished. Idle and terminal-flood results are in Diagnostics."
+                    : "Memory probe ended at \(result.reachedMiB) MiB during the \(result.pass.rawValue) pass.")
             }
         case "error":
             let text = message["message"] as? String ?? "Unknown error"
             appendLog("[error] \(text)")
+            recordVMStopped(reason: "error", classification: "unexpected")
             phase = .failed(message: text)
         case "ctrl":
             let on = message["on"] as? Bool ?? false
@@ -874,7 +908,7 @@ final class VMController: NSObject {
         let loads = pageLoads
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(RecoveryPolicy.stableRun))
-            guard let self, self.pageLoads == loads, self.guestReady else { return }
+            guard let self, self.pageLoads == loads, self.guestReady, self.phase == .running else { return }
             self.markCurrentMemoryGood()
         }
     }
@@ -882,6 +916,30 @@ final class VMController: NSObject {
     private func markCurrentMemoryGood() {
         guard guestReady, let key = currentHistoryKey, let mib = allocatedMemoryMiB ?? bootMemoryMiB else { return }
         settings.markMemoryGood(mib, for: key)
+    }
+
+    private var nextProbePass: MemoryProbeResult.Pass {
+        settings.probeProgress.nextPass
+    }
+
+    private func cancelProbe() {
+        guard probeRequested else { return }
+        if let result = settings.probeProgress.interruptedResult {
+            settings.finishProbe(result)
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": false])
+        }
+        probeRequested = false
+        latestProbeResult = nil
+    }
+
+    private func recordUserStopIfActive() {
+        guard webView != nil, bootDistro != nil else { return }
+        switch phase {
+        case .starting, .booting, .running:
+            recordVMStopped(reason: "user_stop", classification: "user")
+        case .unsupported, .failed, .halted, .memoryStopped:
+            break
+        }
     }
 
     private func updatePeaks(_ heartbeat: MemoryHeartbeat) {
@@ -979,7 +1037,11 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
 extension VMController {
     /// Public WebKit APIs do not expose a termination reason. Classify from
     /// memory warnings and the page's numeric proxy, defaulting to unexpected.
-    func handleProcessKill(simulated: Bool, forceDuringBoot: Bool = false) {
+    func handleProcessKill(
+        simulated: Bool,
+        forceDuringBoot: Bool = false,
+        simulatedMemoryEvidence: Bool = false
+    ) {
         guard !transitioning, webView != nil else { return }
         let now = Date()
         let duringBoot = forceDuringBoot || TerminationClassifier.duringBoot(guestReady: guestReady)
@@ -987,7 +1049,7 @@ extension VMController {
         processKills += 1
         if duringBoot { bootKills += 1 }
         let used = allocatedMemoryMiB ?? bootMemoryMiB ?? nextBootMemoryMiB
-        if probeRequested || settings.probeProgress.running {
+        if probeRequested {
             let result = settings.probeProgress.interruptedResult
                 ?? MemoryProbeResult(pass: settings.probeProgress.pass, reachedMiB: settings.probeProgress.reachedMiB, survived: false)
             let record = TerminationRecord(
@@ -1011,7 +1073,7 @@ extension VMController {
         let ceiling = MemoryPolicy.ceilingEstimateBytes(physicalMemory: physicalMemory, idiom: idiom)
         let evidenceClassification = TerminationClassifier.classify(
             memoryWarningInLast60Seconds: recentWarning, heartbeat: lastHeartbeat,
-            ceilingBytes: ceiling, probeFailure: simulated
+            ceilingBytes: ceiling, probeFailure: simulatedMemoryEvidence
         )
         let sinceKernel = kernelStartedAt.map { max(0, Int(now.timeIntervalSince($0))) }
         let sinceReady = guestReadyAt.map { max(0, Int(now.timeIntervalSince($0))) }
@@ -1024,7 +1086,7 @@ extension VMController {
         let decision = recovery.onTermination(
             at: now, classification: evidenceClassification, duringBoot: duringBoot, currentMiB: used,
             jitEnabled: bootJIT, safeDefaultMiB: safeDefault, lastGoodMiB: knownGood,
-            secondsSinceReady: sinceReady.map(TimeInterval.init)
+            secondsSinceReady: sinceReady.map(TimeInterval.init), mayDisableJIT: appState != "background"
         )
         // A second unexpected stop at the same size within ten minutes is the
         // one policy-based escalation allowed without direct memory evidence.
@@ -1050,8 +1112,7 @@ extension VMController {
 
         switch decision {
         case let .restart(next, jitEnabled, steppedDown, reason):
-            let base = settings.memoryChoice ?? recommendedMemoryMiB
-            settings.memoryStepDown = MemoryPolicy.stepDown(from: base, to: next)
+            settings.recoveryMiB = next
             if let distro = bootDistro {
                 let jitKey = settings.jitRecoveryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro)
                 if jitEnabled { settings.recoveryJITDisabledKeys.remove(jitKey) }
@@ -1064,27 +1125,35 @@ extension VMController {
             }
             let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
             recoveryNote = classification == .unexpected
-                ? "The machine stopped unexpectedly. Unkernel kept \(used) MiB and turned the JIT off for one boot."
+                ? "The machine stopped unexpectedly. Unkernel kept \(used) MiB\(jitEnabled ? "." : " and turned the JIT off for one boot.")"
                 : "Memory evidence was present. Guest RAM changed from \(used) to \(next) MiB (estimated page peak \(estimate) MB)."
             restoreNote = classification == .unexpected
-                ? "— machine stopped unexpectedly; restarting at \(next) MiB with JIT off —"
+                ? "— machine stopped unexpectedly; restarting at \(next) MiB with JIT \(jitEnabled ? "unchanged" : "off") —"
                 : "— machine stopped with memory evidence; restarting at \(next) MiB —"
             transition(recovering: true) {}
         case let .stop(memoryMiB, finalClassification):
+            settings.recoveryMiB = memoryMiB
+            if memoryMiB < used {
+                Analytics.send(.vmMemorySteppedDown, properties: [
+                    "from_mib": used, "to_mib": memoryMiB, "reason": RecoveryPolicy.StepReason.bootFailure.rawValue,
+                ])
+            }
             let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
-            recoveryNote = finalClassification == .memory ? "Stopped with memory evidence at \(memoryMiB) MiB." : "Stopped unexpectedly at \(memoryMiB) MiB."
+            recoveryNote = finalClassification == .memory
+                ? "Stopped with memory evidence. The next Restart will use at most \(memoryMiB) MiB."
+                : "Stopped unexpectedly. The next Restart will use at most \(memoryMiB) MiB."
             phase = .memoryStopped(message: finalClassification == .memory
-                ? "The machine stopped with memory evidence. Guest RAM was set to \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate)."
-                : "The machine stopped unexpectedly. Guest RAM was set to \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate). No public iOS API reports the WebContent termination reason.")
+                ? "The machine stopped with memory evidence. The next Restart will use at most \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate)."
+                : "The machine stopped unexpectedly. The next Restart will use at most \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate). No public iOS API reports the WebContent termination reason.")
         }
     }
 
     private func recordVMStopped(reason: String, classification: String) {
-        Analytics.send(.vmStopped, properties: [
-            "reason": reason, "classification": classification, "phase": bootPhase.rawValue,
-            "memory_mib": allocatedMemoryMiB ?? bootMemoryMiB ?? 0, "jit_enabled": bootJIT,
-            "seconds_since_ready": guestReadyAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0,
-        ])
+        Analytics.send(.vmStopped, properties: AnalyticsPolicy.vmStoppedProperties(
+            reason: reason, classification: classification, phase: bootPhase.rawValue,
+            memoryMiB: allocatedMemoryMiB ?? bootMemoryMiB ?? 0, jitEnabled: bootJIT,
+            secondsSinceReady: guestReadyAt.map { max(0, Int(Date().timeIntervalSince($0))) }
+        ))
     }
 
     #if DEBUG
@@ -1109,7 +1178,10 @@ extension VMController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, self.pageLoads == loads, self.phase == .running else { return }
-            self.handleProcessKill(simulated: true, forceDuringBoot: Self.debugFlag("UKSimulateBootKill"))
+            self.handleProcessKill(
+                simulated: true, forceDuringBoot: Self.debugFlag("UKSimulateBootKill"),
+                simulatedMemoryEvidence: !Self.debugFlag("UKSimulateUnexpectedKill")
+            )
         }
     }
     #endif

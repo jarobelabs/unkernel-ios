@@ -428,6 +428,8 @@ jobs:
           fi
           if [[ -z "${POSTHOG_API_KEY:-}" || -z "${POSTHOG_HOST:-}" ]]; then
             echo "::warning::POSTHOG_API_KEY or POSTHOG_HOST is not set: this build ships with anonymous usage events off."
+          elif [[ "${POSTHOG_HOST}" != https://* ]]; then
+            echo "::warning::POSTHOG_HOST is not HTTPS: this build ships with anonymous usage events off."
           fi
           for attempt in 1 2 3; do
             Scripts/ci_keychain.sh assert

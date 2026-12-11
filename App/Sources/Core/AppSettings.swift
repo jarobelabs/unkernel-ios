@@ -19,10 +19,12 @@ final class AppSettings {
     var memoryChoice: Int? {
         didSet {
             defaults.set(memoryChoice ?? 0, forKey: Keys.memory)
-            if memoryChoice != oldValue { memoryStepDown = 0 }
+            if memoryChoice != oldValue { recoveryMiB = nil }
         }
     }
-    var memoryStepDown: Int { didSet { defaults.set(memoryStepDown, forKey: Keys.memoryStepDown) } }
+    /// Absolute RAM ceiling chosen by crash recovery. Keeping this in MiB
+    /// avoids applying an old relative step count to a newly lowered base.
+    var recoveryMiB: Int? { didSet { defaults.set(recoveryMiB ?? 0, forKey: Keys.recoveryMiB) } }
 
     var shareCrashReports: Bool { didSet { defaults.set(shareCrashReports, forKey: Keys.shareCrashReports) } }
     var shareUsageEvents: Bool { didSet { defaults.set(shareUsageEvents, forKey: Keys.shareUsageEvents) } }
@@ -52,15 +54,32 @@ final class AppSettings {
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
         let recoveryBuild = defaults.string(forKey: Keys.recoveryBuild)
-        memoryStepDown = recoveryBuild == appBuild ? max(0, defaults.integer(forKey: Keys.memoryStepDown)) : 0
-        if recoveryBuild != appBuild { defaults.set(0, forKey: Keys.memoryStepDown) }
+        let storedRecovery = defaults.integer(forKey: Keys.recoveryMiB)
+        recoveryMiB = recoveryBuild == appBuild && MemoryPolicy.options.contains(storedRecovery) ? storedRecovery : nil
+        if recoveryBuild != appBuild {
+            defaults.set(0, forKey: Keys.recoveryMiB)
+            defaults.set(0, forKey: Keys.legacyMemoryStepDown)
+        }
         defaults.set(appBuild, forKey: Keys.recoveryBuild)
         memoryHistory = Self.decode(MemoryHistory.self, defaults: defaults, key: Keys.memoryHistory) ?? MemoryHistory()
         terminationRecords = Self.decode([TerminationRecord].self, defaults: defaults, key: Keys.terminationRecords) ?? []
         allTimeEstimatedPeak = Self.decode(MemoryPeak.self, defaults: defaults, key: Keys.estimatedPeak)
         allTimeTouchedPeak = Self.decode(MemoryPeak.self, defaults: defaults, key: Keys.touchedPeak)
-        probeProgress = Self.decode(MemoryProbeProgress.self, defaults: defaults, key: Keys.probeProgress) ?? MemoryProbeProgress()
-        recoveryJITDisabledKeys = Self.decode(Set<String>.self, defaults: defaults, key: Keys.jitDisabled) ?? []
+        var restoredProbe = Self.decode(MemoryProbeProgress.self, defaults: defaults, key: Keys.probeProgress) ?? MemoryProbeProgress()
+        if let interrupted = restoredProbe.interruptedResult {
+            restoredProbe.running = false
+            restoredProbe.results.removeAll { $0.pass == interrupted.pass }
+            restoredProbe.results.append(interrupted)
+            if let data = try? JSONEncoder().encode(restoredProbe) {
+                defaults.set(data, forKey: Keys.probeProgress)
+                defaults.synchronize()
+            }
+        }
+        probeProgress = restoredProbe
+        recoveryJITDisabledKeys = recoveryBuild == appBuild
+            ? Self.decode(Set<String>.self, defaults: defaults, key: Keys.jitDisabled) ?? []
+            : []
+        if recoveryBuild != appBuild { defaults.removeObject(forKey: Keys.jitDisabled) }
     }
 
     static func clampFontSize(_ size: Int) -> Int {
@@ -125,6 +144,10 @@ final class AppSettings {
         "\(deviceModel)|\(osMajor)|\(distro.rawValue)"
     }
 
+    func clearJITRecovery(deviceModel: String, osMajor: String, distro: Distro) {
+        recoveryJITDisabledKeys.remove(jitRecoveryKey(deviceModel: deviceModel, osMajor: osMajor, distro: distro))
+    }
+
     private func save<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
         else { defaults.removeObject(forKey: key) }
@@ -140,7 +163,8 @@ final class AppSettings {
         static let persistData = "machine.persistData"
         static let network = "machine.network"
         static let memory = "machine.memoryMiB"
-        static let memoryStepDown = "machine.memoryStepDown"
+        static let recoveryMiB = "machine.recoveryMiB"
+        static let legacyMemoryStepDown = "machine.memoryStepDown"
         static let recoveryBuild = "memory.recoveryBuild"
         static let legacySendDiagnostics = "telemetry.sendDiagnostics"
         static let shareCrashReports = "privacy.shareCrashReports"

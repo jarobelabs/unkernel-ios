@@ -76,12 +76,16 @@ or recorded memory stop is marked “stopped before on this device.”
 
 For each `(hw.machine, iOS major, distro, JIT on/off)`, the app stores:
 
-- `lastGoodMiB`, after `guestReady` plus ten stable minutes, or user activity;
+- `lastGoodMiB`, after `guestReady` plus ten stable minutes, or one real key,
+  paste, or keyboard-bar input after the ready guest has run for 30 seconds;
 - `lastBadMiB` and time, only for a stop with memory evidence.
 
-The automatic default is the smaller of the device tier and `lastGoodMiB`.
-Last-bad evidence expires after seven days or an app-build change; a different
-iOS major naturally has a different key.
+`lastGoodMiB` caps Auto only while valid current-build `lastBadMiB` evidence
+exists at or below the device tier. Merely choosing a small fixed size and using
+it successfully does not pin Auto. Last-bad evidence expires after seven days
+or an app-build change; a different iOS major naturally has a different key.
+Terminal protocol replies are not user activity, and the page sends at most one
+activity message per boot.
 
 ## Honest stop classification and recovery
 
@@ -97,14 +101,20 @@ time in that state, thermal state, recent warnings, the app process's
 `os_proc_available_memory()`, boot phase, configured RAM/JIT, and the last
 heartbeat. No terminal content is included.
 
-An unexpected stop retries at the same RAM with JIT off. A second unexpected
+An unexpected foreground stop retries at the same RAM with JIT off for one
+boot; readiness clears that override, and an app-build change clears any stale
+override. A background WebContent stop does not turn JIT off. A second unexpected
 stop at that size within ten minutes with JIT already off is treated as memory.
 A memory stop jumps to the largest known-good size below it, otherwise directly
 to the device default; below the default it halves toward 256 MiB. The second
 memory stop without a known-good size reaches the floor. A single stop after a
-known-good run longer than ten minutes still gets one same-size restart. The
-three-boots-per-launch guard remains. Settings retains **Use the Chosen Size
-Again** and shows the last size that worked.
+known-good run longer than ten minutes still gets one same-size restart.
+Recovery persists an absolute MiB ceiling, not a relative step count, so
+marking a recovered size good cannot lower it again on the next boot. When the
+three-boot attempt limit is reached, the stopped card saves the next lower size
+(down to 256 MiB); readiness and a manual Restart reset the attempt counter.
+Settings retains **Use the Chosen Size Again** and shows the last size that
+worked.
 
 ## Heartbeat and bounded non-guest memory
 
@@ -119,12 +129,16 @@ proxies only:
 
 Output is batched once per animation frame. At 4 MiB pending, later output is
 dropped and one `[output skipped]` marker is written. Scrollback is at most 1000
-rows and approximately 4 MB of cells. Snapshots are at most 300 rows / 256 KB,
-no more often than every ten seconds, and only after one quiet second. SDK logs
+rows and approximately 4 MB of cells. Periodic snapshots are at most 300 rows /
+256 KB, no more often than every ten seconds, and only after one quiet second.
+Explicit snapshots for switching, Restart, and backgrounding bypass the time
+and quiet-period throttle. SDK logs
 are capped at 200 per boot in the page; native keeps 400 lines with each line
 truncated to 500 characters. The distro opens with prefetch disabled. On exit,
 the VM reference, output queue, timers, and native network connections are
-released. The SDK does not expose a configurable JIT retained limit; changing
+released. On guest exit, queued output and the final machine-status line are
+flushed through xterm's write callback before the queue is cleared. The SDK
+does not expose a configurable JIT retained limit; changing
 that remains an upstream TODO.
 
 Diagnostics shows current/all-time estimated and touched peaks (including the
@@ -138,10 +152,18 @@ Release builds expose **Settings › Diagnostics › Measure memory limit…**. 
 probe compiles the real kernel without booting Linux, tries one fixed wasm
 memory at 2048, then 1536, then 1024 MiB, and touches it in 64 MiB steps (one
 byte per 16 KiB page). Native synchronously persists the last completed step.
-It runs an idle pass and a second pass while 20 MB goes through the real bounded
-xterm path. After a WebContent death, the next launch reports the pass and last
-touched boundary; success reports the top reached in both passes. Choose below
-80% of the measured boundary.
+It runs an idle pass, then creates a fresh web view for a second pass while 20
+MB goes through the real bounded xterm path. Flood data is fed only as pending
+bytes drain, so none of that 20 MB is discarded by the 4 MiB queue limit. After
+a WebContent death, the next launch converts the persisted running pass to a
+finished failed result at its last touched boundary. Compile failure,
+unsupported WebAssembly, Restart, and machine switch also end the probe and
+clear its request flag. Success reports the top reached in both passes. Choose
+below 80% of the measured boundary.
+
+DEBUG `-UKSimulateMemoryKill SECONDS` supplies memory evidence by default. Add
+`-UKSimulateUnexpectedKill YES` to exercise the unexpected-stop/JIT-off path;
+`-UKSimulateBootKill YES` still forces boot-phase classification.
 
 The definitive diagnosis remains an iPad Analytics Data `JetsamEvent` or
 `com.apple.WebKit.WebContent` crash log near the stop time.

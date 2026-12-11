@@ -57,14 +57,14 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("memory-picker")
                     LabeledContent("Next Boot", value: "\(String(vm.nextBootMemoryMiB)) MiB")
-                    if settings.memoryStepDown > 0 || vm.recoveryJITDisabled {
+                    if settings.recoveryMiB != nil || vm.recoveryJITDisabled {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(settings.memoryStepDown > 0
-                                 ? "Lowered \(settings.memoryStepDown) step\(settings.memoryStepDown == 1 ? "" : "s") after a stop with memory evidence."
+                            Text(settings.recoveryMiB != nil
+                                 ? "Limited to \(settings.recoveryMiB!) MiB after a stop."
                                  : "JIT was turned off after an unexpected stop; guest RAM was not lowered.")
                                 .font(.footnote)
                                 .foregroundStyle(.orange)
-                            Button("Use the Chosen Size Again") { vm.resetMemoryStepDown() }
+                            Button("Use the Chosen Size Again") { vm.resetMemoryRecovery() }
                                 .font(.footnote)
                             if let good = vm.currentLastGoodMiB {
                                 Text("Last worked on this device: \(good) MiB")
@@ -242,7 +242,7 @@ struct SettingsView: View {
     }
 
     private func memoryOptionLabel(_ mib: Int) -> String {
-        let stoppedAt = [vm.currentLastBadMiB, settings.probeProgress.results.map(\.reachedMiB).min()].compactMap { $0 }.min()
+        let stoppedAt = [vm.currentLastBadMiB, settings.probeProgress.failedBoundaryMiB].compactMap { $0 }.min()
         if let stoppedAt, mib > stoppedAt { return "\(mib) MiB — stopped before on this device" }
         if mib >= 1536 { return "\(mib) MiB — may be stopped by iOS" }
         return "\(mib) MiB"

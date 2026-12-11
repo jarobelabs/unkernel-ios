@@ -14,10 +14,26 @@ export function detectGuestReady(output: string, distro: string): boolean {
   const lines = text.split("\n");
   const init = lines.findIndex((line) => /(?:^|\s)\/init(?:\s|$)/.test(line));
   const afterInit = init >= 0 ? lines.slice(init + 1) : lines;
-  if (afterInit.some((line) => /(?:^|\s)[#$] $/.test(line))) return true;
+  if (/[#$] $/.test(afterInit.at(-1) ?? "")) return true;
   if (distro === "alpine" && afterInit.some((line) => /Welcome to Alpine Linux|alpine login:|Starting local/i.test(line))) return true;
   if (distro === "debian" && afterInit.some((line) => /Debian GNU\/Linux|debian login:|Reached target.*Multi-User/i.test(line))) return true;
   return afterInit.some((line) => /(?:OpenRC|login:)\s*$/i.test(line));
+}
+
+export const MIN_USER_ACTIVITY_RUN_MS = 30_000;
+
+/** Reports at most one genuine user gesture after a ready guest stayed up long enough. */
+export class UserActivityGate {
+  private readyAt: number | null = null;
+  private sent = false;
+
+  ready(now: number): void { this.readyAt = now; }
+
+  shouldReport(now: number): boolean {
+    if (this.sent || this.readyAt === null || now - this.readyAt < MIN_USER_ACTIVITY_RUN_MS) return false;
+    this.sent = true;
+    return true;
+  }
 }
 
 export class GuestReadyDetector {

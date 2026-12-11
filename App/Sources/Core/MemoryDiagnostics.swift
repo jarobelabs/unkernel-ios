@@ -125,6 +125,14 @@ enum TerminationClassifier {
     }
 
     static func duringBoot(guestReady: Bool) -> Bool { !guestReady }
+
+    static func guestExitClassification(kind: String?) -> StopClassification {
+        ["panic", "trap", "fatal"].contains(kind ?? "") ? .unexpected : .user
+    }
+
+    static func guestExitIsReboot(kind: String?, code: Int?) -> Bool {
+        kind == "reboot" || (kind == "halt" && code == 2)
+    }
 }
 
 struct MemoryProbeResult: Codable, Equatable, Sendable {
@@ -150,5 +158,13 @@ struct MemoryProbeProgress: Codable, Equatable, Sendable {
 
     var interruptedResult: MemoryProbeResult? {
         running ? MemoryProbeResult(pass: pass, reachedMiB: reachedMiB, survived: false) : nil
+    }
+
+    var nextPass: MemoryProbeResult.Pass {
+        results.contains(where: { $0.pass == .idle && $0.survived }) ? .flooded : .idle
+    }
+
+    var failedBoundaryMiB: Int? {
+        results.filter { !$0.survived && $0.reachedMiB > 0 }.map(\.reachedMiB).min()
     }
 }

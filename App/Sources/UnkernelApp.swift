@@ -25,7 +25,7 @@ struct UnkernelApp: App {
                 bootDistro: vm.bootDistro,
                 memoryChoice: settings.memoryChoice,
                 effectiveMemoryMiB: vm.allocatedMemoryMiB ?? vm.bootMemoryMiB ?? vm.nextBootMemoryMiB,
-                memoryStepDown: settings.memoryStepDown,
+                recoveryMiB: settings.recoveryMiB,
                 appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
                 buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?",
                 deviceModel: FeedbackContext.machineIdentifier(),

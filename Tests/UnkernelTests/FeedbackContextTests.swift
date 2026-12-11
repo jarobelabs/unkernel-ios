@@ -9,7 +9,7 @@ final class FeedbackContextTests: XCTestCase {
             bootDistro: booted,
             memoryChoice: choice,
             effectiveMemoryMiB: effective,
-            memoryStepDown: 0,
+            recoveryMiB: nil,
             appVersion: "1.0.0",
             buildNumber: "42",
             deviceModel: "iPhone15,2",
@@ -27,7 +27,7 @@ final class FeedbackContextTests: XCTestCase {
         XCTAssertEqual(values["distro_booted"], "debian")
         XCTAssertEqual(values["memory_setting"], "auto")
         XCTAssertEqual(values["memory_effective_mib"], "512")
-        XCTAssertEqual(values["memory_stepdown"], "0")
+        XCTAssertEqual(values["memory_recovery_mib"], "none")
         XCTAssertEqual(values["build_number"], "42")
         XCTAssertEqual(values["app_version"], "1.0.0")
         XCTAssertEqual(values["device_model"], "iPhone15,2")
@@ -39,14 +39,14 @@ final class FeedbackContextTests: XCTestCase {
 
     func testFixedMemoryAlpineBeforeBoot() {
         var ctx = context(distro: .alpine, booted: nil, choice: 768, effective: 384)
-        ctx.memoryStepDown = 2
+        ctx.recoveryMiB = 512
         ctx.idiom = .pad
         let values = ctx.values
         XCTAssertEqual(values["distro"], "alpine")
         XCTAssertEqual(values["distro_booted"], "not booted")
         XCTAssertEqual(values["memory_setting"], "768")
         XCTAssertEqual(values["memory_effective_mib"], "384")
-        XCTAssertEqual(values["memory_stepdown"], "2")
+        XCTAssertEqual(values["memory_recovery_mib"], "512")
         XCTAssertEqual(values["idiom"], "pad")
     }
 
@@ -60,7 +60,7 @@ final class FeedbackContextTests: XCTestCase {
         let ctx = context(distro: .debian, booted: .debian, choice: 1024, effective: 1024)
         XCTAssertEqual(Set(ctx.values.keys), [
             "distro", "distro_selected", "distro_booted", "memory_setting", "memory_effective_mib",
-            "memory_stepdown", "build_number", "app_version", "device_model", "os_version", "idiom",
+            "memory_recovery_mib", "build_number", "app_version", "device_model", "os_version", "idiom",
             "physical_memory_gib", "unkernel_version",
         ])
         XCTAssertEqual(ctx.tags, [

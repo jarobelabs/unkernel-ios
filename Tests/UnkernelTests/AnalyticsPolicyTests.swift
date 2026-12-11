@@ -36,6 +36,48 @@ final class AnalyticsPolicyTests: XCTestCase {
         XCTAssertEqual(capture.properties["app"], .string("unkernel-ios"))
     }
 
+    func testEnumeratedStringValuesRejectUnknownOrFreeFormData() throws {
+        let config = try XCTUnwrap(AnalyticsPolicy.Config.parse(apiKey: "key", host: "https://example.com"))
+        let stopped = AnalyticsPolicy.makeCapture(
+            config: config, event: .vmStopped, distinctID: UUID(), context: context,
+            properties: ["reason": "boot_failure", "classification": "probably-memory", "phase": "secret"]
+        )
+        XCTAssertNil(stopped.properties["reason"])
+        XCTAssertNil(stopped.properties["classification"])
+        XCTAssertNil(stopped.properties["phase"])
+        let boot = AnalyticsPolicy.makeCapture(
+            config: config, event: .vmBootStarted, distinctID: UUID(), context: context,
+            properties: ["distro": "ubuntu"]
+        )
+        XCTAssertNil(boot.properties["distro"])
+
+        let valid = AnalyticsPolicy.makeCapture(
+            config: config, event: .vmStopped, distinctID: UUID(), context: context,
+            properties: ["reason": "user_stop", "classification": "user", "phase": "ready"]
+        )
+        XCTAssertEqual(valid.properties["reason"], .string("user_stop"))
+        XCTAssertEqual(valid.properties["classification"], .string("user"))
+        XCTAssertEqual(valid.properties["phase"], .string("ready"))
+    }
+
+    func testFixedRequestMetadataDoesNotExposeOSOrLocale() {
+        XCTAssertEqual(AnalyticsPolicy.fixedUserAgent, "unkernel-ios-analytics/1")
+        XCTAssertEqual(AnalyticsPolicy.fixedAcceptLanguage, "en")
+    }
+
+    func testStoppedEventOmitsSecondsWhenGuestWasNeverReady() {
+        let beforeReady = AnalyticsPolicy.vmStoppedProperties(
+            reason: "error", classification: "unexpected", phase: "compile",
+            memoryMiB: 1024, jitEnabled: true, secondsSinceReady: nil
+        )
+        XCTAssertNil(beforeReady["seconds_since_ready"])
+        let afterReady = AnalyticsPolicy.vmStoppedProperties(
+            reason: "guest_exit", classification: "user", phase: "ready",
+            memoryMiB: 1024, jitEnabled: true, secondsSinceReady: 12
+        )
+        XCTAssertEqual(afterReady["seconds_since_ready"] as? Int, 12)
+    }
+
     func testQueueDropsOldestAtFifty() {
         var queue = AnalyticsEventQueue()
         for value in 0..<55 { queue.append(Data([UInt8(value)])) }

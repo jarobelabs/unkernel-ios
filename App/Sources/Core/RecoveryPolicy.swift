@@ -14,6 +14,7 @@ enum StopClassification: String, Codable, Equatable, Sendable {
 struct RecoveryPolicy: Equatable, Sendable {
     static let repeatedUnexpectedWindow: TimeInterval = 10 * 60
     static let stableRun: TimeInterval = 10 * 60
+    static let minimumUserActivityRun: TimeInterval = 30
     static let maxBootAttempts = 3
 
     enum StepReason: String, Codable, Equatable, Sendable {
@@ -45,7 +46,8 @@ struct RecoveryPolicy: Equatable, Sendable {
         jitEnabled: Bool,
         safeDefaultMiB: Int,
         lastGoodMiB: Int?,
-        secondsSinceReady: TimeInterval?
+        secondsSinceReady: TimeInterval?,
+        mayDisableJIT: Bool = true
     ) -> Decision {
         if duringBoot { bootKills += 1 }
 
@@ -60,9 +62,14 @@ struct RecoveryPolicy: Equatable, Sendable {
             if !repeatedUnexpected {
                 effectiveClassification = .unexpected
                 if bootKills >= Self.maxBootAttempts {
-                    return .stop(memoryMiB: currentMiB, classification: .unexpected)
+                    let next = Self.nextMemoryMiB(
+                        currentMiB: currentMiB, safeDefaultMiB: safeDefaultMiB,
+                        lastGoodMiB: lastGoodMiB, memoryKills: memoryKills + 1
+                    )
+                    return .stop(memoryMiB: next, classification: .unexpected)
                 }
-                return .restart(memoryMiB: currentMiB, jitEnabled: false, steppedDown: false, reason: nil)
+                return .restart(memoryMiB: currentMiB, jitEnabled: mayDisableJIT ? false : jitEnabled,
+                                steppedDown: false, reason: nil)
             }
             classification = .memory
         }
@@ -80,23 +87,33 @@ struct RecoveryPolicy: Equatable, Sendable {
         }
 
         memoryKills += 1
-        if currentMiB <= MemoryPolicy.floor || bootKills >= Self.maxBootAttempts {
+        if currentMiB <= MemoryPolicy.floor {
             return .stop(memoryMiB: currentMiB, classification: .memory)
         }
 
-        let next: Int
-        if let lastGoodMiB, lastGoodMiB < currentMiB {
-            next = lastGoodMiB
-        } else if memoryKills >= 2 {
-            next = MemoryPolicy.floor
-        } else if currentMiB > safeDefaultMiB {
-            next = safeDefaultMiB
-        } else {
-            next = MemoryPolicy.halvedSize(below: currentMiB)
-        }
+        let next = Self.nextMemoryMiB(
+            currentMiB: currentMiB, safeDefaultMiB: safeDefaultMiB,
+            lastGoodMiB: lastGoodMiB, memoryKills: memoryKills
+        )
         let reason: StepReason = repeatedUnexpected ? .repeatedUnexpected : (duringBoot ? .bootFailure : .memoryEvidence)
+        if bootKills >= Self.maxBootAttempts {
+            return .stop(memoryMiB: next, classification: .memory)
+        }
         return .restart(memoryMiB: next, jitEnabled: jitEnabled, steppedDown: next < currentMiB, reason: reason)
     }
 
+    mutating func resetBootKills() { bootKills = 0 }
     mutating func reset() { self = RecoveryPolicy() }
+
+    private static func nextMemoryMiB(
+        currentMiB: Int,
+        safeDefaultMiB: Int,
+        lastGoodMiB: Int?,
+        memoryKills: Int
+    ) -> Int {
+        if let lastGoodMiB, lastGoodMiB < currentMiB { return lastGoodMiB }
+        if memoryKills >= 2 { return MemoryPolicy.floor }
+        if currentMiB > safeDefaultMiB { return safeDefaultMiB }
+        return MemoryPolicy.halvedSize(below: currentMiB)
+    }
 }

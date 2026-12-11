@@ -18,7 +18,7 @@ import { sanitizeSize } from "./termsize";
 import { sanitizePaste } from "./paste";
 import { attachTouchSelection } from "./touchselect";
 import { MAX_JOINED_ROWS, continuesHard, findHardWrappedLinks, type Row } from "./links";
-import { GuestReadyDetector, cleanConsole, heartbeatPayload, parseMeminfo, type BootPhase } from "./memory";
+import { GuestReadyDetector, UserActivityGate, cleanConsole, heartbeatPayload, parseMeminfo, type BootPhase } from "./memory";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -49,6 +49,8 @@ type Config = {
   debugCompileKernel: boolean;
   /** Release diagnostics probe: compile, allocate/touch memory, but never boot Linux. */
   memoryProbe: boolean;
+  /** A probe page runs exactly one pass; native creates a fresh page for the flooded pass. */
+  memoryProbePass: "idle" | "flooded";
 };
 
 declare global {
@@ -74,6 +76,7 @@ const config: Config = {
   debugAllocMiB: 0,
   debugCompileKernel: false,
   memoryProbe: false,
+  memoryProbePass: "idle",
   ...(window.UK_CONFIG ?? {}),
 };
 if (!/^[a-z0-9]+$/.test(config.distro)) config.distro = "alpine";
@@ -139,6 +142,13 @@ function clearOutputQueue(): void {
   outputFrame = 0;
 }
 
+const outputDrainWaiters: Array<() => void> = [];
+
+function resolveOutputDrain(): void {
+  if (outputPendingBytes !== 0) return;
+  for (const resolve of outputDrainWaiters.splice(0)) resolve();
+}
+
 /** One xterm write per animation frame, with backpressure accounting. */
 function queueOutput(bytes: Uint8Array | string): void {
   const data = typeof bytes === "string" ? encoder.encode(bytes) : bytes.slice();
@@ -151,6 +161,7 @@ function queueOutput(bytes: Uint8Array | string): void {
       if (outputPendingBytes + marker.byteLength <= OUTPUT_MAX) {
         outputQueue.push(marker);
         outputPendingBytes += marker.byteLength;
+        if (!outputFrame) outputFrame = requestAnimationFrame(flushOutput);
       }
     }
     return;
@@ -171,7 +182,17 @@ function flushOutput(): void {
   term.write(data, () => {
     outputPendingBytes = Math.max(0, outputPendingBytes - size);
     if (outputPendingBytes < OUTPUT_MAX / 2) outputSkipped = false;
+    resolveOutputDrain();
   });
+}
+
+/** Flushes queued and in-flight writes and resolves after xterm parsed them. */
+function waitForOutputDrain(): Promise<void> {
+  if (outputFrame) cancelAnimationFrame(outputFrame);
+  outputFrame = 0;
+  flushOutput();
+  if (outputPendingBytes === 0) return Promise.resolve();
+  return new Promise((resolve) => outputDrainWaiters.push(resolve));
 }
 
 // --- links ------------------------------------------------------------------------
@@ -278,6 +299,7 @@ let bootPhase: BootPhase = "compile";
 let kernelStartedAt = 0;
 let guestReadyAt = 0;
 let guestReadySent = false;
+const userActivity = new UserActivityGate();
 const readyDetector = new GuestReadyDetector(config.distro);
 let readyFallback: ReturnType<typeof setTimeout> | undefined;
 /** DEBUG terminal-only mode (no kernel): typed input echoes locally. */
@@ -290,13 +312,19 @@ function setBootPhase(phase: BootPhase): void {
   post({ type: "bootPhase", phase });
 }
 
-function markGuestReady(reason: "prompt" | "input" | "timeout"): void {
+function markGuestReady(reason: "prompt" | "timeout"): void {
   if (guestReadySent) return;
   guestReadySent = true;
   guestReadyAt = performance.now();
+  userActivity.ready(guestReadyAt);
   clearTimeout(readyFallback);
   setBootPhase("ready");
   post({ type: "guestReady", reason, ms: Math.round(guestReadyAt - kernelStartedAt) });
+}
+
+
+function reportUserActivity(): void {
+  if (guestReadySent && userActivity.shouldReport(performance.now())) post({ type: "userActivity" });
 }
 
 function setCtrl(on: boolean, notify = true): void {
@@ -317,13 +345,15 @@ export function ctrlChar(ch: string): string {
 
 function send(data: string | Uint8Array): void {
   if (vm) {
-    markGuestReady("input");
-    post({ type: "userActivity" });
     vm.write(data);
   } else if (localEcho && typeof data === "string") {
     queueOutput(data.replace(/\r/g, "\r\n").replace(/\x7f/g, "\b \b"));
   }
 }
+
+// onData can include xterm's automatic terminal replies. onKey is a real DOM
+// key gesture; paste and accessory-bar input report through their explicit APIs.
+term.onKey(() => reportUserActivity());
 
 term.onData((data) => {
   if (ctrl && data.length === 1) {
@@ -390,6 +420,7 @@ const KEYS: Record<string, [string, string?]> = {
 const api = {
   /** Text from the accessory bar (|, ~, / ...): goes through the sticky Ctrl like typed text. */
   input(text: string): void {
+    reportUserActivity();
     if (ctrl && text.length === 1) {
       setCtrl(false);
       send(ctrlChar(text));
@@ -400,6 +431,7 @@ const api = {
   key(name: string): void {
     const k = KEYS[name];
     if (!k) return;
+    reportUserActivity();
     const app = term.modes.applicationCursorKeysMode;
     setCtrl(false);
     send(app && k[1] ? k[1] : k[0]);
@@ -410,6 +442,7 @@ const api = {
   },
   /** The only way pasted text reaches the guest (bracketed when the guest turned it on). */
   paste(text: string): void {
+    reportUserActivity();
     setCtrl(false);
     term.paste(sanitizePaste(text));
     term.focus();
@@ -441,7 +474,7 @@ const api = {
   },
   /** The terminal's recent contents (for restoring them after iOS stops the machine). */
   snapshot(): string {
-    return snapshotScreen();
+    return snapshotScreen(true);
   },
   /** Native calls this immediately before backgrounding. */
   backgroundHeartbeat(): void {
@@ -603,9 +636,9 @@ let lastSnapshotData = "";
 let guestTouchedHighWater = 0;
 term.onWriteParsed(() => { screenDirty = true; lastOutputAt = performance.now(); });
 
-function snapshotScreen(): string {
+function snapshotScreen(force = false): string {
   const now = performance.now();
-  if (!screenDirty || now - lastOutputAt < 1000 || now - lastSnapshotAt < SNAPSHOT_MIN_INTERVAL_MS) {
+  if (!force && (!screenDirty || now - lastOutputAt < 1000 || now - lastSnapshotAt < SNAPSHOT_MIN_INTERVAL_MS)) {
     return lastSnapshotData;
   }
   for (const rows of [300, 100, 0]) {
@@ -722,12 +755,18 @@ async function debugCompile(): Promise<void> {
 
 const sleepFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-async function probePass(pass: "idle" | "flooded"): Promise<void> {
+type ProbeResult = { pass: "idle" | "flooded"; reachedMiB: number; survived: boolean };
+
+async function probePass(pass: "idle" | "flooded"): Promise<ProbeResult> {
   post({ type: "probeProgress", pass, reachedMiB: 0 });
   if (pass === "flooded") {
     const chunk = new Uint8Array(64 * 1024).fill(88);
     chunk[chunk.length - 1] = 10;
-    for (let sent = 0; sent < 20 * 1048576; sent += chunk.length) queueOutput(chunk);
+    for (let sent = 0; sent < 20 * 1048576; sent += chunk.length) {
+      if (outputPendingBytes + chunk.length > OUTPUT_MAX) await waitForOutputDrain();
+      queueOutput(chunk);
+    }
+    await waitForOutputDrain();
   }
 
   let allocated = 0;
@@ -740,8 +779,7 @@ async function probePass(pass: "idle" | "flooded"): Promise<void> {
     } catch { /* try the next address-space size */ }
   }
   if (!debugMemory) {
-    post({ type: "probeFinished", pass, reachedMiB: 0, survived: false });
-    return;
+    return { pass, reachedMiB: 0, survived: false };
   }
 
   const bytes = new Uint8Array(debugMemory.buffer);
@@ -758,25 +796,28 @@ async function probePass(pass: "idle" | "flooded"): Promise<void> {
     sendHeartbeat();
     await sleepFrame();
   }
-  post({ type: "probeFinished", pass, reachedMiB: reached, survived: true });
   debugMemory = null;
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  return { pass, reachedMiB: reached, survived: true };
 }
 
-async function runMemoryProbe(): Promise<void> {
+async function runMemoryProbe(pass: "idle" | "flooded"): Promise<void> {
   setBootPhase("compile");
+  let finished = false;
   try {
     debugModule = await WebAssembly.compileStreaming(fetch("unkernel.wasm"));
+    startTimers();
+    const result = await probePass(pass);
+    post({ type: "probeFinished", ...result });
+    finished = true;
+    queueOutput("\r\n[memory probe finished]\r\n$ ");
+    await waitForOutputDrain();
   } catch {
-    post({ type: "probeFinished", pass: "idle", reachedMiB: 0, survived: false });
-    return;
+    if (!finished) post({ type: "probeFinished", pass, reachedMiB: 0, survived: false });
+  } finally {
+    stopTimers();
+    sendHeartbeat();
+    post({ type: "probeEnded" });
   }
-  startTimers();
-  await probePass("idle");
-  await probePass("flooded");
-  queueOutput("\r\n[memory probe finished]\r\n$ ");
-  stopTimers();
-  sendHeartbeat();
 }
 
 // --- DEBUG network self-test (forced terminal mode only) ----------------------------------
@@ -863,6 +904,11 @@ async function boot(): Promise<void> {
   const support = await checkSupport();
   post({ type: "support", ok: support.ok, problems: support.problems, jspi: support.jspi, memory64: support.memory64, forced: !support.ok && config.forceTerminal });
   if (!support.ok) {
+    if (config.memoryProbe) {
+      post({ type: "probeFinished", pass: config.memoryProbePass, reachedMiB: 0, survived: false });
+      post({ type: "probeEnded" });
+      return;
+    }
     if (config.forceTerminal) {
       // DEBUG only: exercise the terminal, keyboard bar and rotation without a kernel.
       localEcho = true;
@@ -882,7 +928,7 @@ async function boot(): Promise<void> {
   }
 
   if (config.memoryProbe) {
-    await runMemoryProbe();
+    await runMemoryProbe(config.memoryProbePass);
     return;
   }
 
@@ -922,7 +968,7 @@ async function boot(): Promise<void> {
   vm.onOutput((bytes) => {
     const text = cleanConsole(new TextDecoder().decode(bytes));
     if (/\/init|OpenRC|Welcome to|login:/i.test(text)) setBootPhase("userland");
-    if (readyDetector.push(bytes)) markGuestReady("prompt");
+    if (!guestReadySent && readyDetector.push(bytes)) markGuestReady("prompt");
     queueOutput(bytes);
   });
   refit();
@@ -935,6 +981,7 @@ async function boot(): Promise<void> {
   const result = await vm.exited;
   const r = result as unknown as { code?: number; kind?: string; reason?: string };
   queueOutput(`\r\n${DIM}[machine ${r.kind ?? "stopped"}${r.code !== undefined ? `, code ${r.code}` : ""}]${OFF}\r\n`);
+  await waitForOutputDrain();
   stopTimers();
   post({ type: "exited", code: r.code ?? null, kind: r.kind ?? null, reason: r.reason ?? null });
   vm = null;

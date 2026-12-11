@@ -91,8 +91,14 @@ The exact event allowlist is `app_launched`, `vm_boot_started`,
 `vm_memory_stepped_down`, and `memory_probe_finished`. Their extra properties
 are the documented numeric/boolean enums in `AnalyticsPolicy`; unknown keys are
 dropped. `vm_stopped.classification` is `memory`, `unexpected`, or `user`, and
-its reason is one of `guest_exit`, `user_stop`, `web_process_terminated`,
-`restart`, or `error`.
+its reason is one of `guest_exit`, `user_stop`, `web_process_terminated`, or
+`error`.
+
+The analytics session uses a fixed `User-Agent` and `Accept-Language`, accepts
+no cookies, and sends no cookie storage. In the PostHog project, also enable
+**Discard client IP data**; payloads already set `$ip: null` and disable GeoIP,
+but the project setting prevents ingestion infrastructure from retaining the
+transport address.
 
 Settings › Privacy › **Share anonymous usage events** defaults on. It is checked
 when an event is queued and again before each network request; turning it off

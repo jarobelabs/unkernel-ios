@@ -39,11 +39,17 @@ enum MemoryPolicy {
         physicalMemory: UInt64,
         idiom: Idiom,
         distro: Distro,
-        lastGoodMiB: Int? = nil
+        lastGoodMiB: Int? = nil,
+        lastBadMiB: Int? = nil
     ) -> Int {
         var mib = tierMiB(physicalMemory: physicalMemory, idiom: idiom)
         if distro == .alpine { mib = min(mib, alpineCap) }
-        if let lastGoodMiB { mib = min(mib, lastGoodMiB) }
+        // A good result is only a temporary cap while current-build bad
+        // evidence exists at or below this device's normal tier. Merely using
+        // a small manual size must not pin Auto there forever.
+        if let lastGoodMiB, let lastBadMiB, lastBadMiB <= mib {
+            mib = min(mib, lastGoodMiB)
+        }
         return max(mib, floor)
     }
 
@@ -51,19 +57,9 @@ enum MemoryPolicy {
     /// boot; sizing policy does not silently disable it at 256 MiB.
     static func jitEnabled(idiom: Idiom, memoryMiB: Int) -> Bool { true }
 
-    static func effectiveMiB(recommended: Int, userChoice: Int?, stepDown: Int) -> Int {
+    static func effectiveMiB(recommended: Int, userChoice: Int?, recoveryMiB: Int?) -> Int {
         let base = userChoice ?? recommended
-        guard stepDown > 0 else { return base }
-        let ladder = options.filter { $0 < base }
-        guard !ladder.isEmpty else { return floor }
-        return ladder[max(0, ladder.count - stepDown)]
-    }
-
-    static func stepDown(from base: Int, to target: Int) -> Int {
-        guard target < base else { return 0 }
-        let ladder = options.filter { $0 < base }
-        guard let index = ladder.firstIndex(of: target) else { return ladder.count }
-        return ladder.count - index
+        return max(floor, min(base, recoveryMiB ?? base))
     }
 
     static func fallbacks(below mib: Int) -> [Int] {

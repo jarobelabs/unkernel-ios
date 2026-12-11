@@ -89,6 +89,22 @@ nonisolated enum AnalyticsPolicy {
         "os_major", "device_model_family", "device_ram_gb",
     ]
 
+    static let fixedUserAgent = "unkernel-ios-analytics/1"
+    static let fixedAcceptLanguage = "en"
+
+    static func allowedStringValues(event: Event, key: String) -> Set<String>? {
+        switch key {
+        case "distro": ["debian", "alpine"]
+        case "classification": ["memory", "unexpected", "user"]
+        case "phase": Set(GuestBootPhase.allCases.map(\.rawValue))
+        case "reason" where event == .vmStopped:
+            ["guest_exit", "user_stop", "web_process_terminated", "error"]
+        case "reason" where event == .vmMemorySteppedDown:
+            ["memory_evidence", "repeated_unexpected", "boot_failure", "probe"]
+        default: nil
+        }
+    }
+
     static func eventPropertyNames(_ event: Event) -> Set<String> {
         switch event {
         case .appLaunched: []
@@ -98,6 +114,22 @@ nonisolated enum AnalyticsPolicy {
         case .vmMemorySteppedDown: ["from_mib", "to_mib", "reason"]
         case .memoryProbeFinished: ["reached_mib", "survived"]
         }
+    }
+
+    static func vmStoppedProperties(
+        reason: String,
+        classification: String,
+        phase: String,
+        memoryMiB: Int,
+        jitEnabled: Bool,
+        secondsSinceReady: Int?
+    ) -> [String: Any] {
+        var properties: [String: Any] = [
+            "reason": reason, "classification": classification, "phase": phase,
+            "memory_mib": memoryMiB, "jit_enabled": jitEnabled,
+        ]
+        if let secondsSinceReady { properties["seconds_since_ready"] = secondsSinceReady }
+        return properties
     }
 
     static func makeCapture(
@@ -121,6 +153,9 @@ nonisolated enum AnalyticsPolicy {
         ]
         let allowed = eventPropertyNames(event)
         for (key, value) in supplied where allowed.contains(key) {
+            if let values = allowedStringValues(event: event, key: key) {
+                guard let string = value as? String, values.contains(string) else { continue }
+            }
             if let value = AnalyticsValue(value) { properties[key] = value }
         }
         return Capture(apiKey: config.apiKey, event: event.rawValue, distinctID: distinctID.uuidString,
