@@ -10,7 +10,7 @@ struct UnkernelApp: App {
 
     init() {
         let settings = AppSettings()
-        let vm = VMController(settings: settings)
+        let vm = VMController(settings: settings, machines: MachineStore())
         _settings = State(initialValue: settings)
         _vm = State(initialValue: vm)
 
@@ -20,7 +20,7 @@ struct UnkernelApp: App {
         UIApplication.shared.applicationSupportsShakeToEdit = false
         RageShake.shared.install {
             FeedbackContext(
-                selectedDistro: settings.distro,
+                selectedDistro: vm.machines.active?.distro ?? .default,
                 bootDistro: vm.bootDistro,
                 memoryChoice: settings.memoryChoice,
                 effectiveMemoryMiB: vm.allocatedMemoryMiB ?? vm.bootMemoryMiB ?? vm.nextBootMemoryMiB,

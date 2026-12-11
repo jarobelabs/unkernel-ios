@@ -23,6 +23,19 @@ The kernel needs WebAssembly JSPI (`WebAssembly.Suspending` /
 older the app shows the "Requires iOS 27 or later" screen
 (`UnsupportedView`) and lists what `checkSupport()` found missing.
 
+## Machines (JAR-319)
+
+The app keeps a catalog of machines (`Core/Machine.swift`, `MachineStore`),
+each with its own name, distro and persistent WebKit data store keyed by its
+UUID. The machine migrated from a single-machine install keeps the default
+store, so its original IndexedDB disk stays reachable. Terminal snapshots are
+keyed by machine UUID. The Machines list (`Views/MachinesView.swift`) supports
+creating, renaming, switching and deleting machines; the catalog and selection
+survive relaunch. Switching machines and restarting flush the disk, stop the
+guest, retire the page and close its sockets before booting a fresh web view.
+Deleting a machine or using Settings › Erase Saved Data clears that machine's
+disk and snapshot. Distro is chosen when a machine is created.
+
 ## Component diagram
 
 ```

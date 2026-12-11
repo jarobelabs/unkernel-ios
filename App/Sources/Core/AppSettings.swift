@@ -38,11 +38,6 @@ final class AppSettings {
         didSet { defaults.set(memoryStepDown, forKey: Keys.memoryStepDown) }
     }
 
-    /// The distribution to boot. Applies at the next boot.
-    var distro: Distro {
-        didSet { defaults.set(distro.rawValue, forKey: Keys.distro) }
-    }
-
     /// Send anonymous crash reports (App Privacy: Crash Data, not linked). Default on, so crash
     /// reporting is opt-out. Telemetry reads it once at launch, so it applies at the next launch.
     var shareCrashReports: Bool {
@@ -57,7 +52,6 @@ final class AppSettings {
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
         shareCrashReports = defaults.object(forKey: Keys.shareCrashReports) as? Bool
             ?? defaults.object(forKey: Keys.legacySendDiagnostics) as? Bool ?? true
-        distro = (defaults.string(forKey: Keys.distro)).flatMap(Distro.init(rawValue:)) ?? .default
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
@@ -74,7 +68,6 @@ final class AppSettings {
         static let fontSize = "terminal.fontSize"
         static let persistData = "machine.persistData"
         static let network = "machine.network"
-        static let distro = "machine.distro"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
         static let legacySendDiagnostics = "telemetry.sendDiagnostics"

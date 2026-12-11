@@ -9,32 +9,15 @@ final class DistroAndNetworkTests: XCTestCase {
         XCTAssertEqual(Distro.alpine.fileName, "alpine.erofs")
     }
 
-    func testResolveFallsBackWhenImageMissing() {
-        let both = Distro.resolve(preferred: .debian) { _ in true }
-        XCTAssertEqual(both?.distro, .debian)
-        XCTAssertEqual(both?.fellBack, false)
-
-        let alpineOnly = Distro.resolve(preferred: .debian) { $0 == .alpine }
-        XCTAssertEqual(alpineOnly?.distro, .alpine)
-        XCTAssertEqual(alpineOnly?.fellBack, true)
-
-        XCTAssertNil(Distro.resolve(preferred: .debian) { _ in false })
-    }
-
     func testSettingsDefaultsAndPersistence() {
         let name = "uk-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = AppSettings(defaults: defaults)
         XCTAssertTrue(settings.networkEnabled)
-        XCTAssertEqual(settings.distro, .debian)
         settings.networkEnabled = false
-        settings.distro = .alpine
         let reloaded = AppSettings(defaults: defaults)
         XCTAssertFalse(reloaded.networkEnabled)
-        XCTAssertEqual(reloaded.distro, .alpine)
-        defaults.set("gentoo", forKey: "machine.distro")
-        XCTAssertEqual(AppSettings(defaults: defaults).distro, .debian)
     }
 
     func testResolverLiteralsAndBadNames() {
