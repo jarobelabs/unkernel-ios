@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The page the Unkernel iOS app loads into its WKWebView: an xterm.js terminal
 // wired to an unkernel kernel (Linux compiled to WebAssembly) booting the
 // bundled Alpine image. Everything it loads is served by the app itself
@@ -8,12 +8,16 @@
 //   page -> native: window.webkit.messageHandlers.uk.postMessage({ type, ... })
 //   native -> page: window.UK.<method>(...) via callAsyncJavaScript
 import "./style.css";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferCell, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, type BootProgress, type KernelInstance } from "unkernel/web";
 import { nativeBackend } from "./nativenet";
 import { sanitizeSize } from "./termsize";
+import { sanitizePaste } from "./paste";
+import { attachTouchSelection } from "./touchselect";
+import { MAX_JOINED_ROWS, continuesHard, findHardWrappedLinks, type Row } from "./links";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -32,6 +36,8 @@ type Config = {
   memoryFallbackMiB: number[];
   /** Compressed swap in guest RAM (SDK zram option). */
   zram: boolean;
+  /** kwemu's JIT tier (native MemoryPolicy.jitEnabled: off on iPad at the smallest memory). */
+  jit: boolean;
   /** Terminal contents saved before iOS stopped the last machine (xterm serialize format), or null. */
   restoreScreen: string | null;
   /** The line shown under the restored contents. */
@@ -59,6 +65,7 @@ const config: Config = {
   forceTerminal: false,
   memoryFallbackMiB: [],
   zram: false,
+  jit: true,
   restoreScreen: null,
   restoreNote: null,
   debugAllocMiB: 0,
@@ -107,6 +114,82 @@ term.loadAddon(serializer);
 const host = document.getElementById("term")!;
 term.open(host);
 
+// --- links ------------------------------------------------------------------------
+// Every tapped link (plain URLs and OSC 8 hyperlinks) goes through openLink:
+// http(s) only, opened by native in an in-app Safari sheet (VMController,
+// LinkPolicy re-checks it). In a desktop browser, a new tab.
+
+function openLink(uri: string): void {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  if (window.webkit?.messageHandlers?.uk) {
+    post({ type: "openURL", url: uri });
+  } else {
+    window.open(uri, "_blank", "noopener");
+  }
+}
+
+// OSC 8: replaces xterm's default handler, which asks with confirm() (no UI in our web view).
+term.options.linkHandler = { activate: (_e, uri) => openLink(uri), allowNonHttpProtocols: false };
+
+/** One buffer row as links.ts reads it: a character per cell, non-ASCII as a space. */
+let scratchCell: IBufferCell | undefined;
+function rowAt(index: number): Row | null {
+  const buffer = term.buffer.active;
+  const line = buffer.getLine(index);
+  if (!line) return null;
+  let text = "";
+  for (let x = 0; x < term.cols; x++) {
+    scratchCell = line.getCell(x, scratchCell);
+    const ch = scratchCell?.getChars() ?? "";
+    text += ch.length === 1 && ch >= "!" && ch <= "~" ? ch : " ";
+  }
+  return { text, wrapped: line.isWrapped };
+}
+
+// URLs broken by real newlines (links.ts). Registered before the addon, so
+// where both match (the addon sees only the first piece) this full link wins:
+// xterm uses the earliest provider with a link at the tapped cell.
+term.registerLinkProvider({
+  provideLinks(y, callback) {
+    const index = y - 1;
+    const here = rowAt(index);
+    if (!here) return callback(undefined);
+    // Walk out to the rows a joined URL through this row could span.
+    const reach = MAX_JOINED_ROWS;
+    const rows: Row[] = [here];
+    let first = index;
+    while (first > 0 && index - first < reach) {
+      const prev = rowAt(first - 1);
+      if (!prev || !(rows[0]!.wrapped || continuesHard(prev.text, rows[0]!.text, term.cols))) break;
+      rows.unshift(prev);
+      first--;
+    }
+    while (rows.length < 2 * reach) {
+      const next = rowAt(first + rows.length);
+      if (!next || !(next.wrapped || continuesHard(rows[rows.length - 1]!.text, next.text, term.cols))) break;
+      rows.push(next);
+    }
+    if (rows.length < 2) return callback(undefined);
+    const links: ILink[] = findHardWrappedLinks(rows, term.cols)
+      .filter((l) => first + l.start.row <= index && index <= first + l.end.row)
+      .map((l) => ({
+        text: l.url,
+        range: { start: { x: l.start.col + 1, y: first + l.start.row + 1 }, end: { x: l.end.col + 1, y: first + l.end.row + 1 } },
+        activate: (_e, text) => openLink(text),
+      }));
+    callback(links.length ? links : undefined);
+  },
+});
+
+// URLs within one line, including rows the terminal soft-wrapped.
+term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
+
 // iOS: no autocorrect, autocapitalisation or smart punctuation in the terminal's input.
 const textarea = host.querySelector("textarea");
 if (textarea) {
@@ -114,6 +197,20 @@ if (textarea) {
     textarea.setAttribute(k, v);
   }
 }
+
+// Touch selection (long press, drag) for xterm, which only selects with a mouse.
+const touchSelection = attachTouchSelection(term, host, post);
+
+// A paste WebKit performs itself (⌘V, the keyboard's or edit menu's Paste)
+// takes the same path as every other paste: UK.paste -> sanitizePaste ->
+// term.paste. Capture phase on the host, so xterm's own paste listeners (on
+// its textarea and element) never see it and nothing is pasted twice.
+host.addEventListener("paste", (e) => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const text = e.clipboardData?.getData("text/plain") ?? "";
+  if (text) api.paste(text);
+}, { capture: true });
 
 let vm: KernelInstance | null = null;
 let ctrl = false;
@@ -226,8 +323,10 @@ const api = {
     setCtrl(on, false);
     term.focus();
   },
+  /** The only way pasted text reaches the guest (bracketed when the guest turned it on). */
   paste(text: string): void {
-    term.paste(text);
+    setCtrl(false);
+    term.paste(sanitizePaste(text));
     term.focus();
   },
   selection(): string {
@@ -241,6 +340,14 @@ const api = {
   },
   selectAll(): void {
     term.selectAll();
+  },
+  /** The keyboard bar's Select toggle: one-finger drags select instead of scrolling. */
+  setSelectMode(on: boolean): void {
+    touchSelection.setSelectMode(on);
+  },
+  /** Clears the selection and leaves selection mode (after a copy). */
+  clearSelection(): void {
+    touchSelection.clear();
   },
   setFontSize(px: number): void {
     if (!Number.isFinite(px) || px < 6 || px > 48) return;
@@ -562,6 +669,7 @@ async function boot(): Promise<void> {
       ...(config.memoryMiB > 0 ? { memoryMiB: config.memoryMiB } : {}),
       memoryFallbackMiB: config.memoryFallbackMiB,
       ...(config.zram ? { zram: true } : {}),
+      jit: config.jit,
       consoleSize: { cols: term.cols, rows: term.rows },
       onProgress,
       log: (line: string) => log(line),

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 struct SettingsView: View {
@@ -102,19 +104,51 @@ struct SettingsView: View {
                     }
                     LabeledContent("Device Memory", value: VMController.gib(vm.physicalMemory))
                     LabeledContent("Guest RAM", value: memoryLine)
-                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills)")
+                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills) (\(vm.bootKills) during boot)")
+                    if let last = vm.lastKillDescription {
+                        LabeledContent("Last Stop", value: last)
+                    }
+                    LabeledContent("JIT", value: vm.bootJIT ? "On" : "Off (saves memory)")
                     LabeledContent("Page Loads", value: "\(vm.pageLoads)")
                     NavigationLink("Log") { LogView() }
                 }
 
+                Section {
+                    Toggle("Share Crash Reports", isOn: $settings.shareCrashReports)
+                        .accessibilityIdentifier("crash-reports-toggle")
+                        .disabled(!Telemetry.isEnabled)
+                    Link(destination: URL(string: "https://unkernel.jarobe.dev/privacy")!) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text(Telemetry.isEnabled
+                         ? "Shares anonymous crash reports starting at the next launch. You can shake to write a bug report and choose whether to send it."
+                         : "Crash reporting and bug reports are unavailable in this build.")
+                }
+
                 Section("About") {
                     NavigationLink("Acknowledgements") { AcknowledgementsView(info: info) }
-                    Link(destination: URL(string: "https://unkernel.dev")!) {
-                        Label("unkernel.dev", systemImage: "safari")
+                    Link(destination: AppLinks.privacyPolicy) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
                     }
+                    .accessibilityIdentifier("about-privacy")
+                    Link(destination: AppLinks.support) {
+                        Label("Support", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("about-support")
+                    Link(destination: AppLinks.appSource) {
+                        Label("App Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .accessibilityIdentifier("about-app-source")
                     Link(destination: URL(string: info.unkernelSource)!) {
                         Label("Kernel Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
+                    Link(destination: AppLinks.unkernelProject) {
+                        Label("unkernel project", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("about-unkernel-project")
                     LabeledContent("Version", value: appVersion)
                 }
             }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import XCTest
 
 final class MemoryPolicyTests: XCTestCase {
@@ -15,16 +17,27 @@ final class MemoryPolicyTests: XCTestCase {
         XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(12), idiom: .phone, distro: .debian), 1024)
     }
 
-    func testPadIsOneTierLower() {
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .pad, distro: .debian), 512)
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(16), idiom: .pad, distro: .debian), 768)
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(6), idiom: .pad, distro: .alpine), 384)
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(3), idiom: .pad, distro: .alpine), 256)
+    func testPadTiersAreConservative() {
+        func pad(_ n: Double, _ d: Distro = .debian) -> Int { MemoryPolicy.recommendedMiB(physicalMemory: gb(n), idiom: .pad, distro: d) }
+        XCTAssertEqual(pad(3), 256)
+        XCTAssertEqual(pad(4), 256)
+        XCTAssertEqual(pad(6), 256)
+        XCTAssertEqual(pad(8), 384)
+        XCTAssertEqual(pad(16), 512)
+        XCTAssertEqual(pad(16, .alpine), 512)
+        XCTAssertEqual(pad(8, .alpine), 384) // Alpine follows the iPad tier
     }
 
-    func testDebianFloor() {
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(3), idiom: .phone, distro: .debian), 384)
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(4), idiom: .pad, distro: .debian), 384)
+    func testDebianFloorIsTheSmallestSize() {
+        XCTAssertEqual(MemoryPolicy.floor, 256)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(3), idiom: .phone, distro: .debian), 256)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(4), idiom: .phone, distro: .debian), 384)
+    }
+
+    func testJITOffOnlyOnSmallestIPad() {
+        XCTAssertFalse(MemoryPolicy.jitEnabled(idiom: .pad, memoryMiB: 256))
+        XCTAssertTrue(MemoryPolicy.jitEnabled(idiom: .pad, memoryMiB: 384))
+        XCTAssertTrue(MemoryPolicy.jitEnabled(idiom: .phone, memoryMiB: 256))
     }
 
     func testNeverTheSDKsDesktopGuess() {
@@ -69,33 +82,54 @@ final class MemoryPolicyTests: XCTestCase {
 }
 
 final class RecoveryPolicyTests: XCTestCase {
-    func testFirstKillRestartsAutomatically() {
+    private let t = Date(timeIntervalSince1970: 1000)
+
+    func testRunningKillRestartsOnceThenStepsDown() {
         var policy = RecoveryPolicy()
-        XCTAssertEqual(policy.onKill(at: Date(timeIntervalSince1970: 1000)), .autoRestart)
+        XCTAssertEqual(policy.onKill(at: t, duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
+        XCTAssertEqual(policy.stepDown, 0)
+        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(60), duringBoot: false, canStepDown: true), .showCard(steppedDown: true))
+        XCTAssertEqual(policy.stepDown, 1)
+    }
+
+    func testRunningKillsFarApartKeepRestarting() {
+        var policy = RecoveryPolicy()
+        XCTAssertEqual(policy.onKill(at: t, duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
+        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(RecoveryPolicy.repeatWindow + 1), duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
         XCTAssertEqual(policy.stepDown, 0)
     }
 
-    func testSecondKillSoonStepsDownAndStops() {
+    func testBootKillStepsDownImmediately() {
         var policy = RecoveryPolicy()
-        let t = Date(timeIntervalSince1970: 1000)
-        _ = policy.onKill(at: t)
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(60)), .showCard(stepDown: 1))
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(100)), .showCard(stepDown: 2))
+        XCTAssertEqual(policy.onKill(at: t, duringBoot: true, canStepDown: true), .autoRestart(steppedDown: true))
+        XCTAssertEqual(policy.stepDown, 1)
+        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(10), duringBoot: true, canStepDown: true), .autoRestart(steppedDown: true))
+        XCTAssertEqual(policy.stepDown, 2)
+        // The third boot of this launch dies too: stop (at most 3 boot attempts).
+        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(20), duringBoot: true, canStepDown: true), .showCard(steppedDown: true))
+        XCTAssertEqual(policy.bootKills, 3)
     }
 
-    func testKillsFarApartKeepRestarting() {
+    func testBootKillAtTheFloorShowsTheCard() {
         var policy = RecoveryPolicy()
-        let t = Date(timeIntervalSince1970: 1000)
-        XCTAssertEqual(policy.onKill(at: t), .autoRestart)
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(RecoveryPolicy.repeatWindow + 1)), .autoRestart)
+        XCTAssertEqual(policy.onKill(at: t, duringBoot: true, canStepDown: false), .showCard(steppedDown: false))
+        XCTAssertEqual(policy.stepDown, 0)
+    }
+
+    func testRunningKillAtTheFloorShowsCardWithoutStepping() {
+        var policy = RecoveryPolicy()
+        _ = policy.onKill(at: t, duringBoot: false, canStepDown: false)
+        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(5), duringBoot: false, canStepDown: false), .showCard(steppedDown: false))
         XCTAssertEqual(policy.stepDown, 0)
     }
 
     func testResetAndPersistedStepDown() {
         var policy = RecoveryPolicy(stepDown: 2)
-        XCTAssertEqual(policy.onKill(at: Date()), .autoRestart)
+        _ = policy.onKill(at: t, duringBoot: true, canStepDown: true)
+        XCTAssertEqual(policy.stepDown, 3)
         policy.reset()
         XCTAssertEqual(policy.stepDown, 0)
+        XCTAssertEqual(policy.bootKills, 0)
         XCTAssertNil(policy.lastKill)
         XCTAssertEqual(RecoveryPolicy(stepDown: -3).stepDown, 0)
     }

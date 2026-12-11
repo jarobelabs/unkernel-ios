@@ -1,0 +1,26 @@
+Unkernel for iPhone and iPad
+Copyright (C) 2026 Jarobe Labs
+
+The app's own code (App/Sources, Tests, web/src, Scripts) is licensed under
+the GNU General Public License, version 2 or (at your option) any later
+version (GPL-2.0-or-later). See LICENSE.
+
+The app bundles third-party software under its own licenses:
+
+- unkernel.wasm: the Linux kernel and unkernel's kernel code, GPL-2.0.
+  Source: https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1
+  (release v0.3.0-261208-e33fa0c).
+- unkernel SDK (JavaScript): MIT.
+- xterm.js (@xterm/xterm) and its fit and serialize addons: MIT.
+- Debian 13 image (debian-13-packages.tsv) and Alpine Linux 3.24 image
+  (alpine-3.24-packages.tsv): each package keeps its own license; the
+  manifests in App/Resources/Licenses list every installed package with its
+  license and exact source.
+
+Debian is a registered trademark of Software in the Public Interest, Inc.
+
+The written offer for the complete corresponding source of every GPL or LGPL
+component (GPL-2.0 section 3(b)) is in SOURCE-OFFER.md. The licensing
+summary, including the additional permission for App Store distribution of
+the code Jarobe Labs owns, is in README.md ("Licensing"). All of this is shown
+in the app under Settings › Acknowledgements.

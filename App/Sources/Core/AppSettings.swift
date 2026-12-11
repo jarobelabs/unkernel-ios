@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 import Observation
 
@@ -5,7 +7,7 @@ import Observation
 @Observable
 final class AppSettings {
     static let fontSizeRange = 9...28
-    static let defaultFontSize = 14
+    static let defaultFontSize = 11
 
     private let defaults: UserDefaults
 
@@ -36,12 +38,20 @@ final class AppSettings {
         didSet { defaults.set(memoryStepDown, forKey: Keys.memoryStepDown) }
     }
 
+    /// Send anonymous crash reports (App Privacy: Crash Data, not linked). Default on, so crash
+    /// reporting is opt-out. Telemetry reads it once at launch, so it applies at the next launch.
+    var shareCrashReports: Bool {
+        didSet { defaults.set(shareCrashReports, forKey: Keys.shareCrashReports) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.object(forKey: Keys.fontSize) as? Int
         fontSize = Self.clampFontSize(stored ?? Self.defaultFontSize)
         persistData = defaults.object(forKey: Keys.persistData) as? Bool ?? true
         networkEnabled = defaults.object(forKey: Keys.network) as? Bool ?? true
+        shareCrashReports = defaults.object(forKey: Keys.shareCrashReports) as? Bool
+            ?? defaults.object(forKey: Keys.legacySendDiagnostics) as? Bool ?? true
         let storedMemory = defaults.integer(forKey: Keys.memory)
         memoryChoice = MemoryPolicy.options.contains(storedMemory) ? storedMemory : nil
         memoryStepDown = max(0, defaults.integer(forKey: Keys.memoryStepDown))
@@ -60,5 +70,7 @@ final class AppSettings {
         static let network = "machine.network"
         static let memory = "machine.memoryMiB"
         static let memoryStepDown = "machine.memoryStepDown"
+        static let legacySendDiagnostics = "telemetry.sendDiagnostics"
+        static let shareCrashReports = "privacy.shareCrashReports"
     }
 }

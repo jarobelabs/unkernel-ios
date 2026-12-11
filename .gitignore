@@ -8,7 +8,9 @@ DerivedData/
 .DS_Store
 web/node_modules/
 web/.cache/
+web/.test-build/
 __pycache__/
 *.pyc
 App/Web/debian.erofs
 App/Web/*.part
+appstore-screenshots/

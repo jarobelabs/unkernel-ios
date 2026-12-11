@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 import Observation
+import SafariServices
 import UIKit
 import WebKit
 import os
@@ -24,6 +27,17 @@ final class VMController: NSObject {
 
     private(set) var phase: Phase = .starting
     private(set) var ctrlActive = false
+    /// Touch selection mode in the page (bar's Select toggle, or after a long press).
+    private(set) var selectMode = false
+    /// Whether the terminal has a selection.
+    private(set) var hasSelection = false
+    /// A short confirmation for ContentView's toast ("Copied selection").
+    private(set) var notice: Notice?
+
+    struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+    }
     /// What the page found about its environment (secure context, JSPI, ...), for Settings › Diagnostics.
     private(set) var environment: [(key: String, value: String)] = []
     private(set) var bootMilliseconds: Int?
@@ -54,6 +68,12 @@ final class VMController: NSObject {
     private(set) var pageLoads = 0
     /// A notice shown in the terminal and Settings after an automatic restart.
     private(set) var recoveryNote: String?
+    /// Kills that happened before the machine reported running, this launch.
+    private(set) var bootKills = 0
+    /// "During boot at 384 MiB, 9:41 PM" for Diagnostics.
+    private(set) var lastKillDescription: String?
+    /// Whether this boot runs kwemu's JIT (MemoryPolicy.jitEnabled).
+    private(set) var bootJIT = true
 
     @ObservationIgnored private var recovery = RecoveryPolicy()
     /// The last terminal snapshot from the page (xterm serialize format), kept to restore after a kill.
@@ -91,7 +111,8 @@ final class VMController: NSObject {
 
         let host = TerminalHostView()
         host.bar.onKey = { [weak self] key in self?.send(key) }
-        host.bar.onPaste = { [weak self] in self?.paste() }
+        host.bar.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        host.bar.onSelectToggle = { [weak self] in self?.setSelectMode(!(self?.selectMode ?? false)) }
         host.bar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         host.onSettledResize = { [weak self] in self?.refitPage() }
         #if DEBUG
@@ -127,8 +148,12 @@ final class VMController: NSObject {
         webView.isInspectable = true
         #endif
         webView.onShortcut = { [weak self] shortcut in self?.handle(shortcut) }
+        webView.onPasteText = { [weak self] text in self?.pasteText(text) }
+        webView.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        webView.onSelectAll = { [weak self] in self?.selectAll() }
         self.webView = webView
         pageTerminated = false
+        hostView.bar.pasteTarget = webView.pasteReceiver
         hostView.setWebView(webView)
 
     }
@@ -352,6 +377,7 @@ final class VMController: NSObject {
         page.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
         page.navigationDelegate = nil
         page.uiDelegate = nil
+        hostView.bar.pasteTarget = nil
         hostView.setWebView(nil)
         webView = nil
     }
@@ -407,6 +433,9 @@ final class VMController: NSObject {
         phase = .starting
         ctrlActive = false
         hostView.bar.setControlActive(false)
+        updateSelectMode(false)
+        updateHasSelection(false)
+        webView.dismissEditMenu()
         bootMilliseconds = nil
         bootImage = nil
         installConfigScript(for: machine)
@@ -428,9 +457,10 @@ final class VMController: NSObject {
         forcedTerminal = false
         let memory = nextBootMemoryMiB
         bootMemoryMiB = memory
+        bootJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: memory)
         allocatedMemoryMiB = nil
         memoryFailures = []
-        appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown))")
+        appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown), JIT \(bootJIT ? "on" : "off"))")
         var restore: String?
         var note: String?
         if let pending = restoreNote {
@@ -450,6 +480,7 @@ final class VMController: NSObject {
             "memoryMiB": memory,
             "memoryFallbackMiB": MemoryPolicy.fallbacks(below: memory),
             "zram": MemoryPolicy.zram(for: machine.distro),
+            "jit": bootJIT,
             "restoreScreen": restore ?? NSNull(),
             "restoreNote": note ?? NSNull(),
             "debugAllocMiB": debugAlloc,
@@ -484,20 +515,75 @@ final class VMController: NSObject {
         Task { await runPage("window.UK?.setCtrl(on)", arguments: ["on": on]) }
     }
 
+    /// The toolbar menu's Paste. (The keyboard bar's paste control, the edit
+    /// menu and ⌘V are system pastes that reach pasteText without this read.)
     func paste() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        guard let text = UIPasteboard.general.string else { return }
+        pasteText(text)
+    }
+
+    /// The only native path for pasted text into the page: window.UK.paste
+    /// (sanitizePaste, then xterm's bracketed paste). The string is passed as a
+    /// typed callAsyncJavaScript argument, never through a URL or an encoder.
+    func pasteText(_ text: String) {
+        guard !text.isEmpty else { return }
+        ctrlActive = false
+        hostView.bar.setControlActive(false)
+        #if DEBUG
+        // UI tests (ClipboardTests) read what reached this point: xterm's rows
+        // are not in the accessibility tree, and the runner cannot read the pasteboard.
+        hostView.bar.accessibilityValue = "pasted: \(text)"
+        #endif
         Task { await runPage("window.UK?.paste(text)", arguments: ["text": text]) }
+    }
+
+    /// Copies the terminal's selection to the pasteboard, then clears it and
+    /// leaves selection mode. False when nothing is selected.
+    @discardableResult
+    func copySelection() async -> Bool {
+        guard let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty else { return false }
+        UIPasteboard.general.string = selection
+        await runPage("window.UK?.clearSelection?.()")
+        return true
+    }
+
+    /// The bar's Copy key, the edit menu's Copy and ⌘C.
+    func copySelectionWithNotice() {
+        Task {
+            if await copySelection() { notify("Copied selection") }
+        }
     }
 
     /// Copies the terminal's selection; with nothing selected, the visible screen.
     /// Returns what was copied, for a confirmation.
     @discardableResult
     func copySelectionOrScreen() async -> CopyResult {
-        if let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty {
-            UIPasteboard.general.string = selection
-            return .selection
-        }
+        if await copySelection() { return .selection }
         return await copyScreen()
+    }
+
+    func setSelectMode(_ on: Bool) {
+        updateSelectMode(on)
+        Task { await runPage("window.UK?.setSelectMode?.(on)", arguments: ["on": on]) }
+    }
+
+    func selectAll() {
+        Task { await runPage("window.UK?.selectAll()") }
+    }
+
+    func notify(_ text: String) {
+        notice = Notice(text: text)
+    }
+
+    private func updateSelectMode(_ on: Bool) {
+        selectMode = on
+        hostView.bar.setSelectActive(on)
+    }
+
+    private func updateHasSelection(_ has: Bool) {
+        hasSelection = has
+        webView.hasSelection = has
+        hostView.bar.setCopyEnabled(has)
     }
 
     @discardableResult
@@ -623,6 +709,15 @@ final class VMController: NSObject {
             let on = message["on"] as? Bool ?? false
             ctrlActive = on
             hostView.bar.setControlActive(on)
+        case "selectMode":
+            updateSelectMode(message["on"] as? Bool ?? false)
+        case "selection":
+            updateHasSelection(message["has"] as? Bool ?? false)
+        case "editMenu":
+            // CSS px from the page's top left: points in the web view (the page is not zoomed).
+            guard let x = (message["x"] as? NSNumber)?.doubleValue, let y = (message["y"] as? NSNumber)?.doubleValue else { return }
+            if let has = message["hasSelection"] as? Bool { updateHasSelection(has) }
+            webView.presentEditMenu(at: CGPoint(x: x, y: y))
         case "diskError":
             let text = message["message"] as? String ?? ""
             dataDiskNote = "Saving failed: \(text)"
@@ -632,6 +727,9 @@ final class VMController: NSObject {
             let line = message["line"] as? String ?? ""
             if line.contains("data disk") { dataDiskNote = line }
             appendLog(line)
+        case "openURL":
+            // Anything that is not a plain http(s) link is dropped without a word.
+            if let raw = message["url"] as? String, let url = LinkPolicy.openableURL(raw) { openLink(url) }
         default:
             break
         }
@@ -670,7 +768,8 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
         #if DEBUG
         if url.host == "127.0.0.1" { return .allow }
         #endif
-        // Links the guest prints (OSC 8) or anything else external: hand to the system.
+        // Not how terminal links open: the page sends those as "openURL" (see
+        // openLink). This only catches any other external navigation.
         if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(url.scheme ?? "") {
             await UIApplication.shared.open(url)
         }
@@ -705,30 +804,47 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
 
 extension VMController {
     /// iOS killed the web content process, almost always for memory (jetsam).
-    /// Restart once automatically, restoring the terminal's last contents; a
-    /// second kill within RecoveryPolicy.repeatWindow lowers guest RAM one step
-    /// for the next boot and waits for the user.
-    func handleProcessKill(simulated: Bool) {
+    /// During boot: boot again right away one memory step lower (at most
+    /// RecoveryPolicy.maxBootAttempts boots per launch). While running:
+    /// restart once with the same memory, restoring the terminal's contents; a
+    /// second kill within RecoveryPolicy.repeatWindow lowers memory one step
+    /// and waits for the user. See RecoveryPolicy.
+    func handleProcessKill(simulated: Bool, forceDuringBoot: Bool = false) {
         guard !transitioning, webView != nil else { return }
+        let duringBoot = forceDuringBoot || phase != .running
         network.reset()
         processKills += 1
+        if duringBoot { bootKills += 1 }
         let used = allocatedMemoryMiB ?? bootMemoryMiB
-        appendLog("[app] web content process terminated\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM; kills this session: \(processKills)")
-        log.error("web content process terminated, guest RAM \(used ?? -1) MiB")
+        let when = duringBoot ? "while booting" : "while running"
+        appendLog("[app] web content process terminated \(when)\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM, JIT \(bootJIT ? "on" : "off"); kills this launch: \(processKills) (\(bootKills) during boot)")
+        log.error("web content process terminated \(when, privacy: .public), guest RAM \(used ?? -1) MiB")
+        lastKillDescription = "\(duringBoot ? "During boot" : "While running") at \(used.map { "\($0) MiB" } ?? "?"), \(Self.timeStamp())"
         let usedText = used.map { "up to \($0) MiB of guest RAM" } ?? "its guest RAM"
         let device = Self.gib(physicalMemory)
-        switch recovery.onKill(at: Date()) {
-        case .autoRestart:
-            let note = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
-            recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
-            restoreNote = note
+        let canStepDown = nextBootMemoryMiB > MemoryPolicy.floor
+        let decision = recovery.onKill(at: Date(), duringBoot: duringBoot, canStepDown: canStepDown)
+        settings.memoryStepDown = recovery.stepDown
+        let next = nextBootMemoryMiB
+        let nextJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: next) ? "" : ", JIT off"
+        switch decision {
+        case let .autoRestart(steppedDown):
+            if steppedDown {
+                recoveryNote = "iOS stopped the virtual machine while it was booting, for memory (it had \(usedText), device memory \(device)). Unkernel booted it again with \(next) MiB\(nextJIT)."
+                restoreNote = "— iOS stopped the machine while booting (out of memory, \(usedText)); booting again with \(next) MiB\(nextJIT) —"
+            } else {
+                recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
+                restoreNote = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
+            }
             transition(recovering: true) {}
-        case let .showCard(stepDown):
-            settings.memoryStepDown = stepDown
-            let next = nextBootMemoryMiB
-            recoveryNote = "Memory lowered to \(next) MiB after repeated stops."
-            phase = .memoryStopped(message: "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). It happened again within two minutes, so Unkernel will start it with \(next) MiB next time. You can choose the memory size in Settings.")
-            restoreNote = "— iOS stopped the machine again (out of memory); restarted with \(next) MiB —"
+        case let .showCard(steppedDown):
+            let lowered = steppedDown ? "Unkernel will start it with \(next) MiB\(nextJIT) next time." : "It is already at the smallest memory size (\(next) MiB), so Unkernel stopped trying."
+            let what = duringBoot
+                ? "iOS stopped Unkernel's virtual machine while it was booting, because it ran out of memory. It had \(usedText) (device memory \(device)); this happened \(bootKills) time\(bootKills == 1 ? "" : "s") during boot."
+                : "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)), and it happened again within two minutes."
+            recoveryNote = steppedDown ? "Memory lowered to \(next) MiB after iOS stopped the machine \(duringBoot ? "during boot" : "repeatedly")." : "Stopped at the smallest memory size."
+            phase = .memoryStopped(message: "\(what) \(lowered) You can choose the memory size in Settings; closing other apps can help.")
+            restoreNote = "— iOS stopped the machine (out of memory\(duringBoot ? ", during boot" : "")); started again with \(next) MiB —"
         }
     }
 
@@ -754,7 +870,7 @@ extension VMController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, self.pageLoads == loads, self.phase == .running else { return }
-            self.handleProcessKill(simulated: true)
+            self.handleProcessKill(simulated: true, forceDuringBoot: Self.debugFlag("UKSimulateBootKill"))
         }
     }
     #endif
@@ -765,6 +881,35 @@ extension VMController {
 
     private static func timeStamp() -> String {
         Date().formatted(date: .omitted, time: .shortened)
+    }
+}
+
+// MARK: - Links
+
+extension VMController: SFSafariViewControllerDelegate {
+    /// A link tapped in the terminal (already checked by LinkPolicy): an in-app
+    /// Safari sheet, so a sign-in code can be copied and pasted back after Done.
+    fileprivate func openLink(_ url: URL) {
+        // Host only: OAuth URLs carry state and code challenges.
+        let host = url.host ?? "?"
+        appendLog("[app] open link \(host)")
+        log.notice("open link \(host, privacy: .public)")
+        guard var top = hostView?.window?.rootViewController else {
+            UIApplication.shared.open(url)
+            return
+        }
+        while let presented = top.presentedViewController { top = presented }
+        guard !(top is SFSafariViewController) else { return }
+        hideKeyboard()
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .done
+        safari.delegate = self
+        top.present(safari, animated: true)
+    }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        // Back to the terminal with the keyboard up, ready to paste.
+        focusTerminal()
     }
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only: list TestFlight crash submissions / diagnostics for an app and print crash logs."""
 import argparse, json, os, sys
 from pathlib import Path

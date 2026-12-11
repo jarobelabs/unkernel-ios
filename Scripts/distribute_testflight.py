@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Make an uploaded Unkernel build available to every internal TestFlight group."""
 
 from __future__ import annotations

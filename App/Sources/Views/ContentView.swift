@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 struct ContentView: View {
@@ -57,6 +59,12 @@ struct ContentView: View {
             }
         }
         .onAppear { vm.startIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: .bugReportSent)) { _ in
+            show("Thanks, report sent")
+        }
+        .onChange(of: vm.notice) { _, notice in
+            if let notice { show(notice.text) }
+        }
     }
 
     @ToolbarContentBuilder
@@ -99,6 +107,7 @@ struct ContentView: View {
                             show(result == .nothing ? "Nothing to copy" : "Copied screen")
                         }
                     } label: { Label("Copy Screen", systemImage: "text.viewfinder") }
+                    Button { vm.setSelectMode(true) } label: { Label("Select Text", systemImage: "selection.pin.in.out") }
                     Divider()
                     Button { vm.focusTerminal() } label: { Label("Show Keyboard", systemImage: "keyboard") }
                     Divider()

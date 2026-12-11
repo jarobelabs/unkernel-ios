@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Shared-runner keychain helpers for the TestFlight workflow.
 #
 # Several self-hosted runners share one macOS user, so other repos' jobs rewrite
