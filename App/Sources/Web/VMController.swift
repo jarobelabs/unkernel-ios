@@ -21,7 +21,7 @@ final class VMController: NSObject {
         case unsupported(problems: [String])
         case failed(message: String)
         case halted(message: String)
-        /// iOS killed the web content process (out of memory) twice in a row; waiting for the user.
+        /// The web content process stopped repeatedly; waiting for the user.
         case memoryStopped(message: String)
     }
 
@@ -74,8 +74,20 @@ final class VMController: NSObject {
     private(set) var lastKillDescription: String?
     /// Whether this boot runs kwemu's JIT (MemoryPolicy.jitEnabled).
     private(set) var bootJIT = true
+    /// Real boot progress: `running` is only kernel entry; readiness is a later signal.
+    private(set) var bootPhase: GuestBootPhase = .compile
+    private(set) var guestReady = false
+    private(set) var lastHeartbeat: MemoryHeartbeat?
+    private(set) var bootEstimatedPeak: MemoryPeak?
+    private(set) var bootTouchedPeak: MemoryPeak?
+    private(set) var probeRequested = false
 
     @ObservationIgnored private var recovery = RecoveryPolicy()
+    @ObservationIgnored private var kernelStartedAt: Date?
+    @ObservationIgnored private var guestReadyAt: Date?
+    @ObservationIgnored private var lastMemoryWarningAt: Date?
+    @ObservationIgnored private var appState = "active"
+    @ObservationIgnored private var appStateChangedAt = Date()
     /// The last terminal snapshot from the page (xterm serialize format), kept to restore after a kill.
     @ObservationIgnored private var lastScreen: String?
     /// Set when the next load should restore `lastScreen` under this note.
@@ -127,7 +139,7 @@ final class VMController: NSObject {
             self?.callPageInOrder("window.UKNet?.resolved(req, addresses, code)", ["req": req, "addresses": addresses, "code": code])
         }
 
-        recovery = RecoveryPolicy(stepDown: settings.memoryStepDown)
+        settings.pruneMemoryHistory(appBuild: Self.appBuild, osMajor: Self.osMajor)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
@@ -167,7 +179,10 @@ final class VMController: NSObject {
 
     /// The automatic guest RAM for this device and the active machine's distro.
     var recommendedMemoryMiB: Int {
-        MemoryPolicy.recommendedMiB(physicalMemory: physicalMemory, idiom: idiom, distro: machines.active?.distro ?? .default)
+        let distro = machines.active?.distro ?? .default
+        let key = memoryHistoryKey(distro: distro, jitEnabled: true)
+        let good = settings.historyEntry(for: key, appBuild: Self.appBuild)?.lastGoodMiB
+        return MemoryPolicy.recommendedMiB(physicalMemory: physicalMemory, idiom: idiom, distro: distro, lastGoodMiB: good)
     }
 
     /// What the next boot will use.
@@ -179,14 +194,43 @@ final class VMController: NSObject {
     func resetMemoryStepDown() {
         recovery.reset()
         settings.memoryStepDown = 0
+        if let machine = machines.active {
+            settings.recoveryJITDisabledKeys.remove(settings.jitRecoveryKey(
+                deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro
+            ))
+        }
     }
 
     @objc private func memoryWarning() {
         memoryWarnings += 1
+        lastMemoryWarningAt = Date()
         appendLog("[app] iOS memory warning #\(memoryWarnings) (guest RAM \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?"))")
         log.notice("memory warning")
         // Nothing drastic: make sure the data disk is flushed in case iOS escalates.
         flush()
+    }
+
+    private func memoryHistoryKey(distro: Distro, jitEnabled: Bool) -> MemoryHistoryKey {
+        MemoryHistoryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro, jitEnabled: jitEnabled)
+    }
+
+    private var currentHistoryKey: MemoryHistoryKey? {
+        bootDistro.map { memoryHistoryKey(distro: $0, jitEnabled: bootJIT) }
+    }
+
+    var currentLastGoodMiB: Int? {
+        currentHistoryKey.flatMap { settings.historyEntry(for: $0, appBuild: Self.appBuild)?.lastGoodMiB }
+    }
+
+    var currentLastBadMiB: Int? {
+        currentHistoryKey.flatMap { settings.historyEntry(for: $0, appBuild: Self.appBuild)?.lastBad?.mib }
+    }
+
+    var recoveryJITDisabled: Bool {
+        guard let distro = machines.active?.distro else { return false }
+        return settings.recoveryJITDisabledKeys.contains(settings.jitRecoveryKey(
+            deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro
+        ))
     }
 
     private static func savedScreenURL(for id: UUID) throws -> URL {
@@ -257,7 +301,21 @@ final class VMController: NSObject {
 
     func reboot() {
         guard machines.active != nil else { return }
+        recordVMStopped(reason: "restart", classification: "user")
         transition {}
+    }
+
+    func measureMemoryLimit() {
+        guard !transitioning, machines.active != nil else { return }
+        probeRequested = true
+        settings.beginProbe()
+        transition {}
+    }
+
+    func updateAppState(_ state: String) {
+        guard state != appState else { return }
+        appState = ["active", "inactive", "background"].contains(state) ? state : "other"
+        appStateChangedAt = Date()
     }
 
     func switchTo(_ id: UUID) {
@@ -345,7 +403,7 @@ final class VMController: NSObject {
                 recoveryNote = nil
                 if previous != machines.activeID {
                     recentReboots = []
-                    recovery = RecoveryPolicy(stepDown: settings.memoryStepDown)
+                    recovery = RecoveryPolicy()
                 }
             }
             load()
@@ -403,6 +461,7 @@ final class VMController: NSObject {
 
     func enterBackground() {
         flush()
+        Task { await runPage("window.UK?.backgroundHeartbeat?.()") }
         guard !transitioning, let id = machines.activeID, let page = webView else { return }
         Task { [weak page] in
             guard !transitioning, page != nil, page === webView else { return }
@@ -438,6 +497,13 @@ final class VMController: NSObject {
         webView.dismissEditMenu()
         bootMilliseconds = nil
         bootImage = nil
+        bootPhase = .compile
+        guestReady = false
+        kernelStartedAt = nil
+        guestReadyAt = nil
+        lastHeartbeat = nil
+        bootEstimatedPeak = nil
+        bootTouchedPeak = nil
         installConfigScript(for: machine)
         webView.load(URLRequest(url: Self.startURL))
     }
@@ -457,7 +523,9 @@ final class VMController: NSObject {
         forcedTerminal = false
         let memory = nextBootMemoryMiB
         bootMemoryMiB = memory
+        let jitKey = settings.jitRecoveryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro)
         bootJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: memory)
+            && !settings.recoveryJITDisabledKeys.contains(jitKey)
         allocatedMemoryMiB = nil
         memoryFailures = []
         appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown), JIT \(bootJIT ? "on" : "off"))")
@@ -488,11 +556,18 @@ final class VMController: NSObject {
             "distro": machine.distro.rawValue,
             "network": settings.networkEnabled,
             "forceTerminal": Self.forceTerminal,
+            "memoryProbe": probeRequested,
         ]
         let json = (try? JSONSerialization.data(withJSONObject: config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: "window.UK_CONFIG = \(json);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        if !probeRequested {
+            Analytics.send(.vmBootStarted, properties: [
+                "memory_mib": memory, "jit_enabled": bootJIT, "distro": machine.distro.rawValue,
+                "device_ram_gb": Int((Double(physicalMemory) / Double(1 << 30)).rounded()),
+            ])
+        }
     }
 
     // MARK: - Input
@@ -657,8 +732,18 @@ final class VMController: NSObject {
         case "stage":
             let detail = message["detail"] as? String ?? "Booting"
             let progress = message["progress"] as? Double
+            switch message["stage"] as? String {
+            case "compile": bootPhase = max(bootPhase, .compile)
+            case "memory": bootPhase = max(bootPhase, .memory)
+            case "start", "instantiate": bootPhase = max(bootPhase, .start)
+            default: break
+            }
             if case .unsupported = phase { return }
             phase = .booting(detail: detail, progress: progress)
+        case "bootPhase":
+            if let raw = message["phase"] as? String, let reached = GuestBootPhase(rawValue: raw) {
+                bootPhase = max(bootPhase, reached)
+            }
         case "environment":
             let env = message["env"] as? [String: Any] ?? [:]
             environment = env.keys.sorted().map { ($0, Self.describe(env[$0])) }
@@ -675,6 +760,8 @@ final class VMController: NSObject {
             if forced { forcedTerminal = true }
         case "running":
             bootMilliseconds = message["ms"] as? Int
+            kernelStartedAt = Date()
+            bootPhase = max(bootPhase, .kernel)
             if let stats = message["stats"] as? [String: Any] {
                 memoryMiB = (stats["memoryMiB"] as? Int) ?? (stats["memory"] as? [String: Any])?["mib"] as? Int
             }
@@ -685,13 +772,33 @@ final class VMController: NSObject {
             scheduleDebugRestart()
             #endif
             appendLog("[app] running \(bootDistro?.rawValue ?? "?") after \(bootMilliseconds ?? 0) ms, network \(bootNetwork ? "on" : "off")")
+        case "guestReady":
+            guard !guestReady else { return }
+            guestReady = true
+            guestReadyAt = Date()
+            bootPhase = .ready
+            let bootMS = (message["ms"] as? NSNumber)?.intValue ?? bootMilliseconds ?? 0
+            appendLog("[app] guest ready after \(bootMS) ms (\(message["reason"] as? String ?? "signal"))")
+            if let distro = bootDistro {
+                Analytics.send(.vmBootCompleted, properties: [
+                    "memory_mib": allocatedMemoryMiB ?? bootMemoryMiB ?? 0,
+                    "jit_enabled": bootJIT, "distro": distro.rawValue,
+                    "device_ram_gb": Int((Double(physicalMemory) / Double(1 << 30)).rounded()),
+                    "boot_ms": bootMS,
+                ])
+            }
+            scheduleLastGood()
+        case "userActivity":
+            markCurrentMemoryGood()
         case "exited":
             let kind = message["kind"] as? String
             let code = message["code"] as? Int
             appendLog("[app] exited kind=\(kind ?? "-") code=\(code.map(String.init) ?? "-")")
             if kind == "reboot", allowGuestReboot() {
-                reboot()
+                recordVMStopped(reason: "guest_exit", classification: "user")
+                transition {}
             } else {
+                recordVMStopped(reason: "guest_exit", classification: "user")
                 phase = .halted(message: kind == "reboot" ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
             }
         case "memory":
@@ -701,6 +808,23 @@ final class VMController: NSObject {
             appendLog("[app] guest RAM allocated: \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?") of \((message["requestedMiB"] as? NSNumber)?.intValue ?? 0) requested\(memoryFailures.isEmpty ? "" : "; failed: " + memoryFailures.joined(separator: "; "))")
         case "screen":
             if let data = message["data"] as? String, !data.isEmpty { lastScreen = data }
+        case "mem":
+            if let heartbeat = Self.heartbeat(from: message) {
+                lastHeartbeat = heartbeat
+                updatePeaks(heartbeat)
+            }
+        case "probeProgress":
+            guard let raw = message["pass"] as? String, let pass = MemoryProbeResult.Pass(rawValue: raw),
+                  let reached = (message["reachedMiB"] as? NSNumber)?.intValue else { return }
+            settings.persistProbeProgress(pass: pass, reachedMiB: reached)
+        case "probeFinished":
+            guard let result = MemoryProbeResult.parse(message) else { return }
+            settings.finishProbe(result)
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": result.survived])
+            if result.pass == .flooded {
+                probeRequested = false
+                phase = .halted(message: "Memory probe finished. Idle and terminal-flood results are in Diagnostics.")
+            }
         case "error":
             let text = message["message"] as? String ?? "Unknown error"
             appendLog("[error] \(text)")
@@ -742,8 +866,58 @@ final class VMController: NSObject {
     }
 
     private func appendLog(_ line: String) {
-        logLines.append(line)
+        logLines.append(String(line.prefix(500)))
         if logLines.count > 400 { logLines.removeFirst(logLines.count - 400) }
+    }
+
+    private func scheduleLastGood() {
+        let loads = pageLoads
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(RecoveryPolicy.stableRun))
+            guard let self, self.pageLoads == loads, self.guestReady else { return }
+            self.markCurrentMemoryGood()
+        }
+    }
+
+    private func markCurrentMemoryGood() {
+        guard guestReady, let key = currentHistoryKey, let mib = allocatedMemoryMiB ?? bootMemoryMiB else { return }
+        settings.markMemoryGood(mib, for: key)
+    }
+
+    private func updatePeaks(_ heartbeat: MemoryHeartbeat) {
+        let mib = allocatedMemoryMiB ?? bootMemoryMiB ?? 0
+        if heartbeat.estimatedFootprintBytes > (bootEstimatedPeak?.bytes ?? 0) {
+            bootEstimatedPeak = MemoryPeak(bytes: heartbeat.estimatedFootprintBytes, memoryMiB: mib)
+        }
+        if heartbeat.guestTouchedBytes > (bootTouchedPeak?.bytes ?? 0) {
+            bootTouchedPeak = MemoryPeak(bytes: heartbeat.guestTouchedBytes, memoryMiB: mib)
+        }
+        if heartbeat.estimatedFootprintBytes > (settings.allTimeEstimatedPeak?.bytes ?? 0) {
+            settings.allTimeEstimatedPeak = MemoryPeak(bytes: heartbeat.estimatedFootprintBytes, memoryMiB: mib)
+        }
+        if heartbeat.guestTouchedBytes > (settings.allTimeTouchedPeak?.bytes ?? 0) {
+            settings.allTimeTouchedPeak = MemoryPeak(bytes: heartbeat.guestTouchedBytes, memoryMiB: mib)
+        }
+    }
+
+    private static func heartbeat(from message: [String: Any]) -> MemoryHeartbeat? {
+        func i64(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
+        func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+        guard let raw = message["phase"] as? String, let phase = GuestBootPhase(rawValue: raw) else { return nil }
+        let jit = message["jit"] as? [String: Any] ?? [:]
+        let image = message["image"] as? [String: Any] ?? [:]
+        let terminal = message["terminal"] as? [String: Any] ?? [:]
+        let performance = message["performance"] as? [String: Any]
+        return MemoryHeartbeat(
+            date: Date(), wasmBytes: i64(message["wasmBytes"]), guestTouchedBytes: i64(message["guestTouchedBytes"]),
+            estimatedFootprintBytes: i64(message["estimatedFootprintBytes"]),
+            jitLive: int(jit["live"]), jitMaxLive: int(jit["maxLive"]), jitRetained: int(jit["retained"]),
+            jitBytes: i64(jit["bytes"]), jitFailed: int(jit["failed"]), jitRefused: int(jit["refused"]),
+            imageChunks: int(image["chunks"]), imageCacheBytes: i64(image["bytes"]),
+            xtermPendingBytes: i64(terminal["pendingBytes"]), scrollbackRows: int(terminal["scrollbackRows"]),
+            snapshotBytes: i64(terminal["snapshotBytes"]), performanceUsedBytes: performance.map { i64($0["usedBytes"]) },
+            performanceTotalBytes: performance.map { i64($0["totalBytes"]) }, phase: phase
+        )
     }
 
     private static func describe(_ value: Any?) -> String {
@@ -803,49 +977,114 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
 }
 
 extension VMController {
-    /// iOS killed the web content process, almost always for memory (jetsam).
-    /// During boot: boot again right away one memory step lower (at most
-    /// RecoveryPolicy.maxBootAttempts boots per launch). While running:
-    /// restart once with the same memory, restoring the terminal's contents; a
-    /// second kill within RecoveryPolicy.repeatWindow lowers memory one step
-    /// and waits for the user. See RecoveryPolicy.
+    /// Public WebKit APIs do not expose a termination reason. Classify from
+    /// memory warnings and the page's numeric proxy, defaulting to unexpected.
     func handleProcessKill(simulated: Bool, forceDuringBoot: Bool = false) {
         guard !transitioning, webView != nil else { return }
-        let duringBoot = forceDuringBoot || phase != .running
+        let now = Date()
+        let duringBoot = forceDuringBoot || TerminationClassifier.duringBoot(guestReady: guestReady)
         network.reset()
         processKills += 1
         if duringBoot { bootKills += 1 }
-        let used = allocatedMemoryMiB ?? bootMemoryMiB
-        let when = duringBoot ? "while booting" : "while running"
-        appendLog("[app] web content process terminated \(when)\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM, JIT \(bootJIT ? "on" : "off"); kills this launch: \(processKills) (\(bootKills) during boot)")
-        log.error("web content process terminated \(when, privacy: .public), guest RAM \(used ?? -1) MiB")
-        lastKillDescription = "\(duringBoot ? "During boot" : "While running") at \(used.map { "\($0) MiB" } ?? "?"), \(Self.timeStamp())"
-        let usedText = used.map { "up to \($0) MiB of guest RAM" } ?? "its guest RAM"
-        let device = Self.gib(physicalMemory)
-        let canStepDown = nextBootMemoryMiB > MemoryPolicy.floor
-        let decision = recovery.onKill(at: Date(), duringBoot: duringBoot, canStepDown: canStepDown)
-        settings.memoryStepDown = recovery.stepDown
-        let next = nextBootMemoryMiB
-        let nextJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: next) ? "" : ", JIT off"
-        switch decision {
-        case let .autoRestart(steppedDown):
-            if steppedDown {
-                recoveryNote = "iOS stopped the virtual machine while it was booting, for memory (it had \(usedText), device memory \(device)). Unkernel booted it again with \(next) MiB\(nextJIT)."
-                restoreNote = "— iOS stopped the machine while booting (out of memory, \(usedText)); booting again with \(next) MiB\(nextJIT) —"
-            } else {
-                recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
-                restoreNote = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
-            }
-            transition(recovering: true) {}
-        case let .showCard(steppedDown):
-            let lowered = steppedDown ? "Unkernel will start it with \(next) MiB\(nextJIT) next time." : "It is already at the smallest memory size (\(next) MiB), so Unkernel stopped trying."
-            let what = duringBoot
-                ? "iOS stopped Unkernel's virtual machine while it was booting, because it ran out of memory. It had \(usedText) (device memory \(device)); this happened \(bootKills) time\(bootKills == 1 ? "" : "s") during boot."
-                : "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)), and it happened again within two minutes."
-            recoveryNote = steppedDown ? "Memory lowered to \(next) MiB after iOS stopped the machine \(duringBoot ? "during boot" : "repeatedly")." : "Stopped at the smallest memory size."
-            phase = .memoryStopped(message: "\(what) \(lowered) You can choose the memory size in Settings; closing other apps can help.")
-            restoreNote = "— iOS stopped the machine (out of memory\(duringBoot ? ", during boot" : "")); started again with \(next) MiB —"
+        let used = allocatedMemoryMiB ?? bootMemoryMiB ?? nextBootMemoryMiB
+        if probeRequested || settings.probeProgress.running {
+            let result = settings.probeProgress.interruptedResult
+                ?? MemoryProbeResult(pass: settings.probeProgress.pass, reachedMiB: settings.probeProgress.reachedMiB, survived: false)
+            let record = TerminationRecord(
+                date: now, classification: .memory, phase: bootPhase, memoryMiB: result.reachedMiB,
+                jitEnabled: false, secondsSinceKernelStart: nil, secondsSinceReady: nil, appState: appState,
+                secondsSinceAppStateChange: max(0, Int(now.timeIntervalSince(appStateChangedAt))),
+                thermalState: Self.thermalState,
+                memoryWarningInLast60Seconds: lastMemoryWarningAt.map { now.timeIntervalSince($0) <= 60 } ?? false,
+                appAvailableMemoryBytes: Int64(os_proc_available_memory()), heartbeat: lastHeartbeat
+            )
+            settings.appendTermination(record)
+            Telemetry.recordWebContentTermination(record)
+            settings.finishProbe(result)
+            probeRequested = false
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": false])
+            phase = .memoryStopped(message: "Probe reached \(result.reachedMiB) MiB touched during the \(result.pass.rawValue) pass before iOS stopped it.")
+            return
         }
+
+        let recentWarning = lastMemoryWarningAt.map { now.timeIntervalSince($0) <= 60 } ?? false
+        let ceiling = MemoryPolicy.ceilingEstimateBytes(physicalMemory: physicalMemory, idiom: idiom)
+        let evidenceClassification = TerminationClassifier.classify(
+            memoryWarningInLast60Seconds: recentWarning, heartbeat: lastHeartbeat,
+            ceilingBytes: ceiling, probeFailure: simulated
+        )
+        let sinceKernel = kernelStartedAt.map { max(0, Int(now.timeIntervalSince($0))) }
+        let sinceReady = guestReadyAt.map { max(0, Int(now.timeIntervalSince($0))) }
+        let knownGood = currentHistoryKey.flatMap {
+            settings.historyEntry(for: $0, now: now, appBuild: Self.appBuild)?.lastGoodMiB
+        }
+        let safeDefault = MemoryPolicy.recommendedMiB(
+            physicalMemory: physicalMemory, idiom: idiom, distro: bootDistro ?? .default
+        )
+        let decision = recovery.onTermination(
+            at: now, classification: evidenceClassification, duringBoot: duringBoot, currentMiB: used,
+            jitEnabled: bootJIT, safeDefaultMiB: safeDefault, lastGoodMiB: knownGood,
+            secondsSinceReady: sinceReady.map(TimeInterval.init)
+        )
+        // A second unexpected stop at the same size within ten minutes is the
+        // one policy-based escalation allowed without direct memory evidence.
+        let classification = recovery.effectiveClassification ?? evidenceClassification
+        let record = TerminationRecord(
+            date: now, classification: classification, phase: bootPhase, memoryMiB: used, jitEnabled: bootJIT,
+            secondsSinceKernelStart: sinceKernel, secondsSinceReady: sinceReady, appState: appState,
+            secondsSinceAppStateChange: max(0, Int(now.timeIntervalSince(appStateChangedAt))),
+            thermalState: Self.thermalState, memoryWarningInLast60Seconds: recentWarning,
+            appAvailableMemoryBytes: Int64(os_proc_available_memory()), heartbeat: lastHeartbeat
+        )
+        settings.appendTermination(record)
+        Telemetry.recordWebContentTermination(record)
+        recordVMStopped(reason: "web_process_terminated", classification: classification.rawValue)
+        if classification == .memory, let key = currentHistoryKey {
+            settings.markMemoryBad(used, for: key, now: now, appBuild: Self.appBuild)
+        }
+
+        let when = duringBoot ? "while booting" : "while running"
+        appendLog("[app] web content process terminated \(when)\(simulated ? " (simulated)" : ""): \(classification.rawValue), phase \(bootPhase.rawValue), guest RAM set to \(used) MiB, estimated peak \(Self.mb(lastHeartbeat?.estimatedFootprintBytes)) MB, JIT \(bootJIT ? "on" : "off")")
+        log.error("web content process terminated \(when, privacy: .public), classification \(classification.rawValue, privacy: .public), phase \(self.bootPhase.rawValue, privacy: .public)")
+        lastKillDescription = "\(classification == .memory ? "Memory-likely" : "Unexpected") \(when), phase \(bootPhase.rawValue), \(Self.timeStamp())"
+
+        switch decision {
+        case let .restart(next, jitEnabled, steppedDown, reason):
+            let base = settings.memoryChoice ?? recommendedMemoryMiB
+            settings.memoryStepDown = MemoryPolicy.stepDown(from: base, to: next)
+            if let distro = bootDistro {
+                let jitKey = settings.jitRecoveryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro)
+                if jitEnabled { settings.recoveryJITDisabledKeys.remove(jitKey) }
+                else { settings.recoveryJITDisabledKeys.insert(jitKey) }
+            }
+            if steppedDown {
+                Analytics.send(.vmMemorySteppedDown, properties: [
+                    "from_mib": used, "to_mib": next, "reason": reason?.rawValue ?? "memory_evidence",
+                ])
+            }
+            let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
+            recoveryNote = classification == .unexpected
+                ? "The machine stopped unexpectedly. Unkernel kept \(used) MiB and turned the JIT off for one boot."
+                : "Memory evidence was present. Guest RAM changed from \(used) to \(next) MiB (estimated page peak \(estimate) MB)."
+            restoreNote = classification == .unexpected
+                ? "— machine stopped unexpectedly; restarting at \(next) MiB with JIT off —"
+                : "— machine stopped with memory evidence; restarting at \(next) MiB —"
+            transition(recovering: true) {}
+        case let .stop(memoryMiB, finalClassification):
+            let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
+            recoveryNote = finalClassification == .memory ? "Stopped with memory evidence at \(memoryMiB) MiB." : "Stopped unexpectedly at \(memoryMiB) MiB."
+            phase = .memoryStopped(message: finalClassification == .memory
+                ? "The machine stopped with memory evidence. Guest RAM was set to \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate)."
+                : "The machine stopped unexpectedly. Guest RAM was set to \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate). No public iOS API reports the WebContent termination reason.")
+        }
+    }
+
+    private func recordVMStopped(reason: String, classification: String) {
+        Analytics.send(.vmStopped, properties: [
+            "reason": reason, "classification": classification, "phase": bootPhase.rawValue,
+            "memory_mib": allocatedMemoryMiB ?? bootMemoryMiB ?? 0, "jit_enabled": bootJIT,
+            "seconds_since_ready": guestReadyAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0,
+        ])
     }
 
     #if DEBUG
@@ -877,6 +1116,21 @@ extension VMController {
 
     static func gib(_ bytes: UInt64) -> String {
         String(format: "%.1f GB", Double(bytes) / Double(1 << 30))
+    }
+
+    static func mb(_ bytes: Int64?) -> Int { Int((Double(bytes ?? 0) / 1_000_000).rounded()) }
+
+    private static var deviceModel: String { FeedbackContext.machineIdentifier() }
+    private static var osMajor: String { UIDevice.current.systemVersion.split(separator: ".").first.map(String.init) ?? "0" }
+    private static var appBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0" }
+    private static var thermalState: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
     }
 
     private static func timeStamp() -> String {

@@ -2,173 +2,146 @@
 
 Related: [Architecture](ARCHITECTURE.md) · [Troubleshooting in the README](../README.md#troubleshooting) · [Telemetry](TELEMETRY.md)
 
-> **Status (JAR-342, in progress).** On 2026-12-10 an M2 iPad kept stopping the
-> machine at every size, including 256 MiB, where the JIT was already off. The
-> app's kill-recovery logic described below is what is in `main` today
-> (build 23/24), and it did **not** hold on that iPad. JAR-342 is the Linear
-> issue for detecting boot completion correctly, remembering the last working
-> size, labelling stops accurately and adding memory instrumentation. Nothing
-> in it has merged as of this writing, so treat the tiers below as current
-> behaviour, not as a verified safe limit. The real WebContent limit on iPad
-> has **not been measured**.
+> **Status (JAR-342 implemented, device verification pending).** The app now
+> distinguishes kernel entry from a usable guest, defaults an 8 GB iPad to
+> 1024 MiB, records numeric memory proxies and boot phase on every WebContent
+> termination, bounds terminal/cache costs, remembers sizes that worked, and
+> labels a stop as memory only when evidence supports that. Patrick's M2 iPad
+> still needs the device checklist from JAR-342; 1024 MiB is an estimate, not a
+> measured iPad limit.
 
-**What uses memory.** The guest's RAM is one `WebAssembly.Memory`. The SDK
-creates it with `initial` equal to `maximum`, so the size is fixed for the
-run. It lives in WebKit's web content process. iOS kills that process (jetsam)
-when its footprint passes a per-device limit, which is far below physical RAM
-and lower on iPad relative to RAM. Pages count toward the footprint once the
-guest touches them, and Linux uses all free RAM as page cache, so a busy guest
-grows toward its full size. Nothing is returned until the kernel stops.
+## What “booted” means
 
-**Measured, real kernel in Node 24** (`/tmp` scratch run, V8 rather than
-WebKit, host RSS in MB):
+`createKernel()` resolves at the SDK's `start` stage, when wasm `_start` is
+entered. Linux is not ready then. The bridge keeps `running` for that kernel
+entry and separately sends `guestReady` at the first shell prompt/OpenRC/login
+marker, the first user input, or after a 120-second fallback. Native records the
+furthest phase reached: `compile`, `memory`, `start`, `kernel`, `userland`, or
+`ready`. Any termination before `guestReady` is a boot termination.
 
-| Distro, guest RAM | After boot | After reading the file system | After writing RAM/4 to /tmp |
-| --- | --- | --- | --- |
-| Debian 256 | 238 | 417 | 470 |
-| Debian 384 | 242 | 411 | 590 |
-| Debian 512 | 242 | 410 | 582 |
-| Debian 768 | 247 | 425 | 601 |
-| Debian 2048 | 265 | 457 | 625 |
-| Debian 512 + zram | 251 | 427 | 604 |
-| Alpine 256 | 222 | 230 | 296 |
-| Alpine 2048 | 250 | 257 | 772 |
+## Footprint model and limits
 
-Debian boots and runs at every size from 256 up. The host footprint is a
-roughly constant baseline plus whatever the guest has touched, capped by the
-guest RAM size.
+Guest RAM is one fixed `WebAssembly.Memory` with `initial == maximum`. Host
+pages are committed as the guest touches them and cannot be ballooned or
+discarded. Linux page cache therefore pushes a busy guest toward the configured
+size. The useful model is:
 
-**Measured, WKWebView on the iOS 26.5 simulator** (`footprint` of the
-WebContent process; DEBUG forced-terminal mode, since there's no JSPI):
+```
+estimated WebContent footprint = 120 MB baseline
+                               + guest touched high-water
+                               + 2 × JIT compiled-module bytes
+```
 
-| Page state | Footprint |
-| --- | --- |
-| Terminal page | 35 MB |
-| Kernel compiled (first tier) | 87 MB |
-| Plus 512 MiB of touched wasm memory | 548 MB |
+It is an estimate, displayed as such. It is not the WebContent process's real
+footprint, which public WKWebView APIs do not expose.
 
-Six Restarts in a row each got a **fresh WebContent process**: the old one
-exited and the footprint stayed at about 548 MB, so there is no leak and no
-double boot. Rotation causes **no** page reloads: one load across the whole
-rotation UI test.
+Measurements and source limits used for decisions:
 
-**What the SDK would pick by itself**, measured in WKWebView:
+- Node 24 with the real kernel measured about 240–265 MB after boot across
+  256–2048 MiB guests and 410–625 MB under load. JIT added about 70 MB at boot
+  and 110 MB at peak. V8 is not JSC, so these are directional.
+- WKWebView on the simulator measured 87 MB after kernel compilation and
+  548 MB after touching a 512 MiB wasm memory.
+- WebKit's [`MemoryFootprintMonitor.cpp`](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/MemoryFootprintMonitor.cpp)
+  (main, October 2026) documents iOS
+  WebContent limits as a 1.5 GB soft / 2 GB hard limit or the global Mach task
+  limit. Desktop-class iPads use the task limit. A WebKit engineer described an
+  8 GB iPad limit as “in the 4GB+ range” in [WebKit bug
+  268816](https://bugs.webkit.org/show_bug.cgi?id=268816) (2024).
+- The primitive Gigacage shared by wasm/typed arrays was described as 2 GB on
+  iOS in 2024; WebKit main's
+  [`Gigacage.h`](https://github.com/WebKit/WebKit/blob/main/Source/bmalloc/bmalloc/Gigacage.h)
+  now budgets 16 GB. The installed iPadOS value is not known, so 2048 MiB
+  remains unsafe.
+- Increased-memory-limit and extended-virtual-addressing entitlements affect
+  the app process, not WKWebView's separate WebContent process. No entitlement
+  is added.
 
-| | iPhone simulator | iPad simulator (touch only) |
-| --- | --- | --- |
-| User agent | iPhone | Macintosh |
-| `navigator.deviceMemory` | none | none |
-| `pointer: coarse` | true | true |
-| `autoMemoryMiB()` | 512 MiB ("mobile device") | 512 MiB ("mobile device") |
+A 256–512 MiB guest is therefore not, by itself, credible evidence that an 8 GB
+iPad hit a multi-gigabyte process limit. JSC/WebKit crashes, WebKit's monitor,
+jetsam, and suspension all arrive through the same public delegate callback.
 
-The theory that iPads get 2048 is therefore **refuted for a touch-only iPad**.
-It still holds wherever the primary pointer reads as fine (for example a
-trackpad; not measured, because the simulator can't do it). In that case
-`isMobile()` is false and the guess is 2048. Either way the app no longer uses
-the guess. Settings › Diagnostics shows the SDK's guess, the pointer queries,
-the user agent, the requested and allocated guest RAM, memory warnings and
-stops, so a device report answers this.
+## Defaults and remembered results
 
-**Other memory, reasoned from the SDK source:**
-- The distro image is read through the scheme handler in 256 KiB Range
-  chunks. The SDK keeps every chunk it has read in a Map with no eviction, so
-  that cache can grow to the image size (Debian 78 MB at worst; Alpine is
-  prefetched whole, 4 MB). Natively the file is memory-mapped, which is clean
-  memory, not footprint.
-- The data disk's dirty blocks stay in page memory until `sync()`, which the
-  page now runs every 20 s.
-- xterm scrollback is now 3000 lines, about 12 bytes per cell (~4 MB at 120
-  columns).
-- The network bridge allows at most 128 connections with 512 KiB unacked
-  each, and stops reading while the guest's window is full.
+Physical-memory tiers are:
 
-**Choice (`MemoryPolicy.swift`).** Never the SDK's guess. By physical memory:
+| Device | ≤4 GB | about 6 GB | ≥8 GB |
+| --- | ---: | ---: | ---: |
+| iPad | 512 | 768 | 1024 |
+| iPhone | unchanged: 256 at 3 GB, 384 at 4 GB, 512 at 6 GB, 768 at 8 GB, 1024 above |
 
-| Device memory | ≤3 GB | 4 GB | 6 GB | 8 GB | more |
-| --- | --- | --- | --- | --- | --- |
-| iPhone | 256 | 384 | 512 | 768 | 1024 |
-| iPad (conservative) | 256 | 256 | 256 | 384 | 512 |
+Alpine follows the iPad tier and is capped at 1024 MiB. JIT is on by default.
+1536 and 2048 are marked “may be stopped by iOS.” A choice above a failed probe
+or recorded memory stop is marked “stopped before on this device.”
 
-- iPad sizes are deliberately low. Build 8 died on an iPad while still
-  booting, and iPad web content processes share memory with multitasking and
-  Stage Manager.
-- The floor is 256 MiB for both distros. Debian and Alpine boot and run a
-  shell at 256 (Node measurement above).
-- Alpine never goes above 512, since more only feeds the page cache. On iPad
-  it simply follows the iPad tier.
-- `memoryFallbackMiB` lists every smaller option, so a failed allocation steps
-  down instead of failing.
-- CPUs stay at 1: SMP needs a cross-origin isolated page, which WKWebView does
-  not give custom-scheme pages (measured earlier).
+For each `(hw.machine, iOS major, distro, JIT on/off)`, the app stores:
 
-**Boot-time costs beyond guest RAM**, checked in the SDK and measured in
-Node 24 (Debian, 384 MiB guest RAM):
+- `lastGoodMiB`, after `guestReady` plus ten stable minutes, or user activity;
+- `lastBadMiB` and time, only for a stop with memory evidence.
 
-| Option | At the shell prompt | Workload time | Workload peak | Decision |
-| --- | --- | --- | --- | --- |
-| JIT on | 242 MB | 12 s | 370 MB | on, except iPad at 256 MiB |
-| JIT off | 171 MB | 39 s | 259 MB | |
-| JIT + zram | 247 MB | 15 s | 330 MB | zram on everywhere |
+The automatic default is the smaller of the device tier and `lastGoodMiB`.
+Last-bad evidence expires after seven days or an app-build change; a different
+iOS major naturally has a different key.
 
-The workload is a shell loop plus `ls -lR`, `find | sort | md5sum` and
-`gzip`; Alpine shows the same shape.
+## Honest stop classification and recovery
 
-- **JIT** (kwemu compiles hot guest code into small wasm modules, keeping up
-  to 2048 of them; the SDK offers only on/off, no cache size): about +70 MB at
-  boot, +110 MB at peak, and about 3× faster. It stays on except on iPad at
-  the smallest size, where every MB counts. A boot-time kill steps down to
-  exactly that size.
-- **zram** (`zram: true`): no measurable boot cost. The SDK documents that it
-  only takes memory for what is swapped out. Peak was lower under load, and
-  the host footprint can't grow past the fixed wasm memory anyway. It stays on.
-- **Data disk:** no `size` is passed. The bundled template is 17 KB of
-  kwsparse, and the disk lives in IndexedDB. Only blocks the guest dirtied are
-  held in page memory, and only until the next `sync()` (every 20 s). Nothing
-  to change.
-- **Distro image cache:** chunks are kept without eviction, at most the image
-  size (see above). It isn't configurable from outside the SDK.
+The default label is **stopped unexpectedly**. “Ran out of memory” / memory
+classification requires at least one of:
 
-Settings › Memory offers Auto (with the recommendation for this device) or
-256–2048 MiB, applied at the next restart. Diagnostics shows the JIT state,
-kills during boot, and the last stop.
+- an iOS memory warning in the previous 60 seconds;
+- estimated footprint at or above 60% of the conservative ceiling estimate;
+- a memory-probe WebContent failure.
 
-**Recovery (`RecoveryPolicy.swift`).** When iOS kills the web content process:
+The record includes time since kernel entry and readiness, app/scene state and
+time in that state, thermal state, recent warnings, the app process's
+`os_proc_available_memory()`, boot phase, configured RAM/JIT, and the last
+heartbeat. No terminal content is included.
 
-1. **During boot** (before the machine reports running): the app boots again
-   right away with guest RAM **one step lower**, and with the JIT off once it
-   reaches 256 on iPad. That's at most 3 boots per app launch. If the kill
-   happens at 256, or on the third boot, the app shows the "Out of memory"
-   card once, saying it happened during boot, instead of looping. The
-   step-down is a temporary override, shown in Settings with "Use the Chosen
-   Size Again".
-2. **While running:** the app restarts the machine once with the same memory.
-   The page sends the terminal's recent contents (`@xterm/addon-serialize`,
-   last 1000 lines, at most 1 MB) every 5 s when they change, and on
-   backgrounding they are written to Application Support. After the restart
-   they reappear above a dim "— iOS stopped the machine … —" line. A second
-   kill within two minutes lowers memory one step and shows the card
-   (Start Again / Open Settings).
-3. `/data` is in IndexedDB and is synced every 20 s, and again on
-   backgrounding and on iOS memory warnings, so little is lost.
+An unexpected stop retries at the same RAM with JIT off. A second unexpected
+stop at that size within ten minutes with JIT already off is treated as memory.
+A memory stop jumps to the largest known-good size below it, otherwise directly
+to the device default; below the default it halves toward 256 MiB. The second
+memory stop without a known-good size reaches the floor. A single stop after a
+known-good run longer than ten minutes still gets one same-size restart. The
+three-boots-per-launch guard remains. Settings retains **Use the Chosen Size
+Again** and shows the last size that worked.
 
-Restart stops the kernel and loads about:blank before the new page, so the
-old guest RAM is gone before the new kernel allocates its own.
+## Heartbeat and bounded non-guest memory
 
-Verified in the simulator:
-- A real `kill -9` of the WebContent process while running auto-restarted the
-  machine with the terminal restored; a second kill showed the card and
-  stepped memory 1024 → 768.
-- On an iPad simulator, simulated boot-time kills stepped 512 → 384 → 256
-  automatically, then showed the card ("already at the smallest memory size").
+Every five seconds, and once before backgrounding, the page reports numeric
+proxies only:
 
-DEBUG-only switches:
-- `-UKSimulateMemoryKill SECONDS` takes the same path without a real kill;
-  add `-UKSimulateBootKill YES` to treat it as a boot-time kill.
-- `-UKDebugAllocMiB N` holds N MiB of touched wasm memory, standing in for
-  guest RAM.
-- `-UKDebugCompileKernel YES` compiles the kernel to measure the compile
-  footprint.
-- `-UKDebugRestartEvery SECONDS` presses Restart on a timer.
+- fixed wasm bytes and `/proc/meminfo`'s `MemTotal - MemFree` high-water
+  (sampled no more than every 30 seconds; JavaScript never scans wasm memory);
+- JIT live/max-live/retained/bytes/failed/refused;
+- distro-image cache chunks/bytes, xterm pending bytes, scrollback rows,
+  snapshot bytes, `performance.memory` when present, and boot phase.
 
-**Not measured:** real iOS 27 jetsam limits, the JIT and zram costs in WebKit (measured in Node only), the footprint of a booted guest
-in WebKit, and the iPad with a trackpad.
+Output is batched once per animation frame. At 4 MiB pending, later output is
+dropped and one `[output skipped]` marker is written. Scrollback is at most 1000
+rows and approximately 4 MB of cells. Snapshots are at most 300 rows / 256 KB,
+no more often than every ten seconds, and only after one quiet second. SDK logs
+are capped at 200 per boot in the page; native keeps 400 lines with each line
+truncated to 500 characters. The distro opens with prefetch disabled. On exit,
+the VM reference, output queue, timers, and native network connections are
+released. The SDK does not expose a configurable JIT retained limit; changing
+that remains an upstream TODO.
+
+Diagnostics shows current/all-time estimated and touched peaks (including the
+guest size), the last five of twenty termination records, current history, boot
+phase, and the formula above. Sentry receives a fixed breadcrumb and non-fatal
+`webcontent_terminated` event containing the same safe numeric/enumerated data.
+
+## Measure memory limit
+
+Release builds expose **Settings › Diagnostics › Measure memory limit…**. The
+probe compiles the real kernel without booting Linux, tries one fixed wasm
+memory at 2048, then 1536, then 1024 MiB, and touches it in 64 MiB steps (one
+byte per 16 KiB page). Native synchronously persists the last completed step.
+It runs an idle pass and a second pass while 20 MB goes through the real bounded
+xterm path. After a WebContent death, the next launch reports the pass and last
+touched boundary; success reports the top reached in both passes. Choose below
+80% of the measured boundary.
+
+The definitive diagnosis remains an iPad Analytics Data `JetsamEvent` or
+`com.apple.WebKit.WebContent` crash log near the stop time.

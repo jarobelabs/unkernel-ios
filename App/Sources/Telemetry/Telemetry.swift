@@ -92,6 +92,35 @@ enum Telemetry {
         SentrySDK.addBreadcrumb(crumb)
     }
 
+    /// A fixed-name non-fatal event with numeric/enum diagnostics only. The
+    /// TerminationRecord type cannot contain terminal or log contents.
+    static func recordWebContentTermination(_ record: TerminationRecord) {
+        guard isEnabled else { return }
+        self.record(.webContentTerminated(record.classification.rawValue))
+        let event = Event(level: .warning)
+        event.message = SentryMessage(formatted: "webcontent_terminated")
+        event.extra = [
+            "classification": record.classification.rawValue,
+            "phase": record.phase.rawValue,
+            "memory_mib": record.memoryMiB,
+            "jit_enabled": record.jitEnabled,
+            "seconds_since_kernel_start": record.secondsSinceKernelStart ?? -1,
+            "seconds_since_ready": record.secondsSinceReady ?? -1,
+            "app_state": record.appState,
+            "seconds_since_app_state_change": record.secondsSinceAppStateChange,
+            "thermal_state": record.thermalState,
+            "recent_memory_warning": record.memoryWarningInLast60Seconds,
+            "app_available_memory_bytes": record.appAvailableMemoryBytes,
+            "estimated_footprint_bytes": record.heartbeat?.estimatedFootprintBytes ?? -1,
+            "guest_touched_bytes": record.heartbeat?.guestTouchedBytes ?? -1,
+            "wasm_bytes": record.heartbeat?.wasmBytes ?? -1,
+            "jit_bytes": record.heartbeat?.jitBytes ?? -1,
+            "image_cache_bytes": record.heartbeat?.imageCacheBytes ?? -1,
+            "xterm_pending_bytes": record.heartbeat?.xtermPendingBytes ?? -1,
+        ]
+        SentrySDK.capture(event: event)
+    }
+
     /// Sends feedback the user wrote. Called only from the feedback sheet's Send button.
     /// The screenshot is attached only when selected in the report sheet.
     static func sendFeedback(message: String, screenshot: Data?, context: FeedbackContext) -> Bool {

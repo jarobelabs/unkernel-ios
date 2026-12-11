@@ -31,10 +31,12 @@ versions.
 | License | GPL-2.0-or-later for the app's own code ([details](docs/LICENSING.md)) |
 | Tracking | Linear team `JAR`, issues JAR-317 to JAR-342 |
 
-**Known issue (JAR-342, in progress).** On an M2 iPad the VM is stopped by iOS
-even at 256 MiB of guest RAM, so the memory step-down shipped in build 23 does
-not fix it. The cause is not established. Details and the plan are in
-[docs/MEMORY.md](docs/MEMORY.md). **App Store readiness** is in
+**Known issue (JAR-342, fixed in this change; device verification pending).**
+The build-23 ladder misread kernel entry as boot completion and called every
+WebContent termination out-of-memory. This change adds real guest readiness,
+honest classification, bounded page buffers, history/instrumentation, and an
+idle/terminal-flood memory probe. Patrick's M2 iPad must still verify the 1024
+MiB default. Details are in [docs/MEMORY.md](docs/MEMORY.md). **App Store readiness** is in
 [docs/APP_STORE.md](docs/APP_STORE.md).
 
 ## Features
@@ -53,10 +55,12 @@ What is in `main` (each item is documented where linked):
   missing programs (for example `ssh` installs `openssh-client`).
 - **Persistent disk.** The root file system's changes and `/data` survive
   restarts (IndexedDB). Settings can turn persistence off or erase it.
-- **Memory scaling and auto-restart.** Guest RAM is chosen per device
-  (iPhone 256 MiB to 1 GiB, iPad 256 to 512 MiB, adjustable in Settings), and
-  if iOS kills the web content process the app steps down and restarts, restoring
-  the recent terminal text. See [docs/MEMORY.md](docs/MEMORY.md).
+- **Measured memory recovery.** Guest RAM is chosen per device (8 GB iPads use
+  1024 MiB; 6 GB uses 768 and ≤4 GB uses 512), capped by a remembered good
+  result. Kernel entry and `guestReady` are separate. Stops default to
+  “unexpected”; RAM falls only with memory evidence or a repeated stop. A
+  two-pass guided probe and numeric heartbeats expose the real device result.
+  See [docs/MEMORY.md](docs/MEMORY.md).
 - **Copy and paste** with touch selection (long press, drag, edit menu), a bar
   paste button, hardware-keyboard shortcuts and bracketed-paste sanitising
   (`code#state` keeps its `#`).
@@ -73,12 +77,31 @@ What is in `main` (each item is documented where linked):
 - **In-app links** to the Privacy Policy and Support pages (planned for
   `unkernel.jarobe.dev`, not live yet) and to the source.
 
-In progress, not in `main`: multiple machines
-([PR 13](https://github.com/jarobelabs/unkernel-ios/pull/13), JAR-319), the first-launch
-Debian/Alpine chooser (JAR-318), a privacy-manifest update
-([PR 11](https://github.com/jarobelabs/unkernel-ios/pull/11), JAR-325), and a
-fix for the iPad memory behaviour (JAR-342). Planned USB serial work
+In progress, not in `main`: the first-launch
+Debian/Alpine chooser (JAR-318), Patrick's App Store Connect/privacy-policy
+update for anonymous product analytics, and a device verification pass for the
+iPad memory behaviour (JAR-342). Planned USB serial work
 (DriverKit, `lsusb`, `esptool`; JAR-338 to JAR-341) is exploratory.
+
+## Memory
+
+`running` now means the SDK reached wasm `_start`; Linux boot continues after
+that. A separate `guestReady` signal marks the first prompt/OpenRC/login marker,
+first forwarded input, or the 120-second fallback, so stops before it are boot
+stops. The footprint estimate is a 120 MB baseline plus touched guest memory
+plus twice reported JIT bytes; it is not a measurement of WebContent itself.
+
+The 1024 MiB 8-GB-iPad default leaves margin below WebKit's documented iOS
+[WebContent limits](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/MemoryFootprintMonitor.cpp)
+and the 4-GB-plus 8-GB-iPad figure discussed in [WebKit bug
+268816](https://bugs.webkit.org/show_bug.cgi?id=268816). A 2048 MiB guest is
+still unsafe because wasm/typed arrays share the primitive Gigacage and page
+cache grows toward the guest size. Settings › Diagnostics › **Measure memory
+limit…** compiles the real kernel and runs idle and terminal-flood passes,
+persisting each 64 MiB touched boundary; choose a tier below 80% of the lowest
+result. No increased-memory entitlement can raise the separate WKWebView
+process limit. The full model and device checklist are in
+[docs/MEMORY.md](docs/MEMORY.md).
 
 ## Repository layout
 
@@ -196,15 +219,17 @@ CI never submits to App Review. Full workflow notes are in
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` | App Store Connect API key (the `.p8` as raw PEM text) |
 | `APPLE_DISTRIBUTION_CERT_P12`, `APPLE_DISTRIBUTION_CERT_PASSWORD` | Apple Distribution certificate for signing |
 | `SENTRY_DSN` | Sentry project `jarobe/unkernel-ios`; injected at archive time only. Without it, crash reports and shake-to-report are off |
-| `POSTHOG_API_KEY`, `POSTHOG_HOST` | Reserved for planned PostHog events; nothing reads them yet |
+| `POSTHOG_API_KEY`, `POSTHOG_HOST` | Anonymous product events; both are injected at archive time, and either missing/invalid makes analytics a no-op |
 
 ## Telemetry and privacy
 
 Sentry is configured to match the App Store Connect App Privacy label: only
 Crash Data, Other Diagnostic Data and Other User Content (a bug report the user
 chooses to send), none linked to the user and none used for tracking. Nothing
-from the terminal is collected automatically. PostHog is planned but not
-implemented. See [docs/TELEMETRY.md](docs/TELEMETRY.md). The Sentry project should
+from the terminal is collected automatically. Dependency-free PostHog capture
+sends only allowlisted anonymous product events, with a per-launch ID and no IP,
+device identifier or terminal content; Settings has an opt-out. See
+[docs/TELEMETRY.md](docs/TELEMETRY.md). The Sentry project should
 have **Prevent storing of IP addresses** enabled.
 
 ## Troubleshooting
@@ -213,16 +238,16 @@ have **Prevent storing of IP addresses** enabled.
 Use iOS / iPadOS 27 or later. For UI work on an older simulator use a DEBUG build
 with `-UKForceTerminal YES`.
 
-**"Out of memory" card, or the machine restarts on its own.** iOS killed the
-web content process (jetsam). During boot the app boots again one size lower
-(at most three boots per launch, JIT off at the iPad floor), and while running it
-restarts once and restores the recent terminal text. A second kill within two
-minutes lowers memory and shows the card (Start Again / Open Settings). Pick a
-smaller size in Settings › Memory and check Settings › Diagnostics (requested and
-allocated RAM, memory warnings, stops, boot kills). **Known open problem:** on an
-M2 iPad the VM is still killed at 256 MiB (JAR-342), so some of those kills may
-not be guest memory at all. Please report the Diagnostics screen or shake to send
-a bug report. See [docs/MEMORY.md](docs/MEMORY.md).
+**The machine “stopped unexpectedly,” or restarts on its own.** JAR-342 is fixed
+in this change, pending M2 iPad device verification. Kernel entry is no longer
+mistaken for boot completion, 8 GB iPads default to 1024 MiB, and an unexplained
+WebContent termination keeps the same RAM and retries once with JIT off. RAM is
+lowered only after memory evidence or a repeated unexpected stop. Diagnostics
+shows boot phase, numeric memory estimates, remembered good/bad sizes, and the
+last termination records; **Measure memory limit…** runs idle and terminal-flood
+passes. Public WKWebView APIs still cannot report the real termination reason,
+so the app says “ran out of memory” only when evidence supports it. See
+[docs/MEMORY.md](docs/MEMORY.md).
 
 **Settings says Debian is missing / the app boots Alpine.** `debian.erofs` is not
 in git. Run `Scripts/fetch-distros.sh`, then `xcodegen generate` again.
@@ -275,7 +300,7 @@ must be settled before the repository goes public.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, bridge, scheme handler, network, UI, distros, rotation crash |
 | [docs/MEMORY.md](docs/MEMORY.md) | Measurements, tiers, recovery policy, known iPad problem |
 | [docs/RELEASING.md](docs/RELEASING.md) | Versions, CI, TestFlight, rebuilding the web bundle, screenshots |
-| [docs/TELEMETRY.md](docs/TELEMETRY.md) | Sentry, shake to report, privacy label, planned PostHog |
+| [docs/TELEMETRY.md](docs/TELEMETRY.md) | Sentry, anonymous PostHog events, shake to report, privacy label |
 | [docs/LICENSING.md](docs/LICENSING.md) | Licenses, bundled components, App Store permission |
 | [docs/APP_STORE.md](docs/APP_STORE.md) | Readiness, decisions, open items, review risks |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Workflow, Linear, Faqtory, ground rules |

@@ -8,7 +8,7 @@ Related: [Architecture](ARCHITECTURE.md) · [App Store](APP_STORE.md) · [Releas
 | --- | --- | --- |
 | Sentry crash reports and diagnostics | Implemented (`App/Sources/Telemetry/Telemetry.swift`, policy in `Core/TelemetryPolicy.swift`) | Off unless a DSN is built in |
 | Shake to report a bug (Sentry user feedback) | Implemented (`RageShake.swift`, `BugReportView.swift`, `Core/FeedbackContext.swift`) | Needs the DSN too |
-| PostHog product events | **Planned, not in the code yet** (no PostHog dependency or call exists in the repo as of this writing) | See "Planned: PostHog" |
+| PostHog anonymous product events | Implemented without an SDK (`Telemetry/Analytics.swift`, policy in `Core/AnalyticsPolicy.swift`) | Off unless key and valid HTTPS host are built in; Settings opt-out |
 
 ## Secrets and how they reach the app
 
@@ -18,20 +18,19 @@ committed, logged or written into `project.yml`.
 | Secret | Used by | Effect |
 | --- | --- | --- |
 | `SENTRY_DSN` | `publish` job, archive step only; becomes `SentryDSN` in `Info.plist` through the `SENTRY_DSN` build setting (empty in `project.yml`) | If unset, the build still ships (with a CI warning) but crash reports and shake-to-report are off |
-| `POSTHOG_API_KEY`, `POSTHOG_HOST` | Reserved for PostHog events (not yet read by any workflow step or code) | Planned |
+| `POSTHOG_API_KEY`, `POSTHOG_HOST` | `publish` archive step only; become `PostHogAPIKey` and `PostHogHost` through empty-by-default build settings | If either is unset/invalid, product analytics is a complete no-op and CI warns without printing values |
 
-Local, simulator, unit-test and UI-test builds have an empty DSN, so the SDK
-never starts and nothing is sent.
+Local, simulator, unit-test and UI-test builds have empty telemetry settings,
+so neither Sentry nor product analytics starts and nothing is sent.
 
 ## Sentry configuration and the App Privacy label
 
-The App Privacy label (scenario B) declares exactly three data types, **all not
-linked to the user and not used for tracking**: Crash Data, Other Diagnostic
-Data, and Other User Content (feedback the user chooses to send).
-`App/PrivacyInfo.xcprivacy` lists the same three (a unit test checks it), plus
-UserDefaults with reason `CA92.1`. Sentry ships its own manifest for its
-required-reason APIs. If the label changes, change the manifest, the test and
-`Telemetry.swift` together.
+The Sentry portion of the App Privacy declaration has three data types, **all
+not linked to the user and not used for tracking**: Crash Data, Other Diagnostic
+Data, and Other User Content (feedback the user chooses to send). The app
+privacy manifest also has Product Interaction for PostHog Analytics, described
+below, plus UserDefaults with reason `CA92.1`. Unit tests pin all four entries.
+Sentry ships its own manifest for its required-reason APIs.
 
 Sentry (`sentry-cocoa`, pinned exactly in `project.yml`, core `Sentry` product
 only) is configured in `App/Sources/Telemetry/Telemetry.swift`. The decisions
@@ -69,23 +68,42 @@ installation ID, name or email.
 **Server side.** Keep **Prevent storing of IP addresses** enabled for the
 `jarobe/unkernel-ios` Sentry project.
 
-## Planned: PostHog
+## PostHog anonymous product events
 
-The owner asked on 2026-12-10 for PostHog events, and the repository secrets
-`POSTHOG_API_KEY` and `POSTHOG_HOST` exist. The intended scope, as requested of SWE,
-is events for boot, VM stop and memory step-down, with **no device
-identifiers and no IP addresses**. None of this is implemented, so nothing in
-the app calls PostHog today.
+There is no PostHog SDK or new dependency. `Analytics.swift` sends the capture
+JSON shape directly to `<POSTHOG_HOST>/capture/` with an ephemeral `URLSession`,
+short timeouts and a 50-event in-memory FIFO (oldest dropped). If the key is
+empty, the host is empty, or the host is not a valid HTTPS URL, Analytics makes
+no session, queue, or request. The archive workflow injects both repository
+secrets and emits only an unset warning; it never echoes either value.
 
-Before it ships, all of these have to change together, because the App Store
-privacy label is a promise about what the build collects:
+`distinct_id` is a random UUID created per app launch and never persisted. No
+IDFA, IDFV, device ID, exact hardware model, IP address, person profile, host,
+URL, path, log/error message, terminal input/output, scrollback, or `/data`
+content is allowed. Every event contains only:
 
-1. the PostHog integration and its event allowlist in code;
-2. `App/PrivacyInfo.xcprivacy` (new data types such as Product Interaction
-   would have to be declared, and a unit test pins the current three);
-3. the App Store Connect App Privacy answers and the published privacy policy
-   (`/workspace/unkernel-appstore/privacy-policy.md` draft, JAR-332);
-4. the CI step that injects the key and host at archive time.
+- `$process_person_profile: false`, `$ip: null`, `$geoip_disable: true`;
+- `app: "unkernel-ios"`, app version/build, OS major;
+- device family (`iPad` or `iPhone`) and physical RAM rounded to whole GB.
 
-Never put terminal text, scrollback, `/data` contents or hostnames typed in
-the guest into an event.
+The exact event allowlist is `app_launched`, `vm_boot_started`,
+`vm_boot_completed` (the separate `guestReady` signal), `vm_stopped`,
+`vm_memory_stepped_down`, and `memory_probe_finished`. Their extra properties
+are the documented numeric/boolean enums in `AnalyticsPolicy`; unknown keys are
+dropped. `vm_stopped.classification` is `memory`, `unexpected`, or `user`, and
+its reason is one of `guest_exit`, `user_stop`, `web_process_terminated`,
+`restart`, or `error`.
+
+Settings › Privacy › **Share anonymous usage events** defaults on. It is checked
+when an event is queued and again before each network request; turning it off
+drops pending events and sends nothing further. The footer says there are no
+identifiers, no IP address, and no terminal content.
+
+`App/PrivacyInfo.xcprivacy` now declares Product Interaction only, not linked,
+not tracking, for Analytics. The existing crash/diagnostic/feedback declarations
+remain App Functionality. Unit tests pin the four declarations and all analytics
+allowlists/body rules.
+
+**Before the next App Review submission, Patrick must update App Store
+Connect's App Privacy answers and the published privacy policy:** Product
+Interaction, not linked to the user, not used for tracking, purpose Analytics.

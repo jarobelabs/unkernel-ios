@@ -15,6 +15,7 @@ struct UnkernelApp: App {
         _vm = State(initialValue: vm)
 
         Telemetry.start(settings: settings)
+        Analytics.start(settings: settings)
         // A shake opens the bug report sheet (RageShake), not iOS's "Undo Typing"
         // alert, which would otherwise appear while the terminal has the keyboard.
         UIApplication.shared.applicationSupportsShakeToEdit = false
@@ -51,7 +52,9 @@ struct UnkernelApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { vm.enterBackground() }
-            Telemetry.record(.appLifecycle(Self.stateName(phase)))
+            let state = Self.stateName(phase)
+            vm.updateAppState(state)
+            Telemetry.record(.appLifecycle(state))
         }
     }
 

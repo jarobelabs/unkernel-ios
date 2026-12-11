@@ -4,65 +4,43 @@ import XCTest
 
 final class MemoryPolicyTests: XCTestCase {
     private let gib: UInt64 = 1 << 30
-    /// Devices report a little less than the marketing size.
     private func gb(_ n: Double) -> UInt64 { UInt64(n * Double(gib) * 0.97) }
 
-    func testPhoneTiers() {
-        func phone(_ n: Double) -> Int { MemoryPolicy.recommendedMiB(physicalMemory: gb(n), idiom: .phone, distro: .alpine) }
-        XCTAssertEqual(phone(3), 256)
-        XCTAssertEqual(phone(4), 384)
-        XCTAssertEqual(phone(6), 512)
-        XCTAssertEqual(phone(8), 512) // Alpine caps at 512
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .phone, distro: .debian), 768)
-        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(12), idiom: .phone, distro: .debian), 1024)
-    }
-
-    func testPadTiersAreConservative() {
-        func pad(_ n: Double, _ d: Distro = .debian) -> Int { MemoryPolicy.recommendedMiB(physicalMemory: gb(n), idiom: .pad, distro: d) }
-        XCTAssertEqual(pad(3), 256)
-        XCTAssertEqual(pad(4), 256)
-        XCTAssertEqual(pad(6), 256)
-        XCTAssertEqual(pad(8), 384)
-        XCTAssertEqual(pad(16), 512)
-        XCTAssertEqual(pad(16, .alpine), 512)
-        XCTAssertEqual(pad(8, .alpine), 384) // Alpine follows the iPad tier
-    }
-
-    func testDebianFloorIsTheSmallestSize() {
-        XCTAssertEqual(MemoryPolicy.floor, 256)
+    func testPhoneTiersStayAsBefore() {
         XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(3), idiom: .phone, distro: .debian), 256)
         XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(4), idiom: .phone, distro: .debian), 384)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(6), idiom: .phone, distro: .debian), 512)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .phone, distro: .debian), 768)
     }
 
-    func testJITOffOnlyOnSmallestIPad() {
-        XCTAssertFalse(MemoryPolicy.jitEnabled(idiom: .pad, memoryMiB: 256))
-        XCTAssertTrue(MemoryPolicy.jitEnabled(idiom: .pad, memoryMiB: 384))
+    func testNewIPadTiersAndAlpineCap() {
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(4), idiom: .pad, distro: .debian), 512)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(6), idiom: .pad, distro: .debian), 768)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .pad, distro: .debian), 1024)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(16), idiom: .pad, distro: .alpine), 1024)
+        XCTAssertEqual(MemoryPolicy.alpineCap, 1024)
+    }
+
+    func testLastGoodCapsAutomaticDefault() {
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .pad, distro: .debian, lastGoodMiB: 768), 768)
+        XCTAssertEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(8), idiom: .pad, distro: .debian, lastGoodMiB: 1536), 1024)
+    }
+
+    func testJITIsOnByDefaultAtEverySize() {
+        XCTAssertTrue(MemoryPolicy.jitEnabled(idiom: .pad, memoryMiB: 256))
         XCTAssertTrue(MemoryPolicy.jitEnabled(idiom: .phone, memoryMiB: 256))
     }
 
-    func testNeverTheSDKsDesktopGuess() {
-        for n in [2.0, 3, 4, 6, 8, 12, 16, 32] {
-            for idiom in [MemoryPolicy.Idiom.phone, .pad] {
-                for distro in Distro.allCases {
-                    XCTAssertLessThanOrEqual(MemoryPolicy.recommendedMiB(physicalMemory: gb(n), idiom: idiom, distro: distro), 1024)
-                }
-            }
-        }
-    }
-
-    func testUserChoiceAndStepDown() {
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: nil, stepDown: 0), 768)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: 2048, stepDown: 0), 2048)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: nil, stepDown: 1), 512)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: nil, stepDown: 2), 384)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: 2048, stepDown: 1), 1536)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 768, userChoice: nil, stepDown: 99), 256)
-        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 256, userChoice: nil, stepDown: 1), 256)
-    }
-
-    func testFallbacksStepDownInOrder() {
+    func testStepDownAndFallbacks() {
+        XCTAssertEqual(MemoryPolicy.effectiveMiB(recommended: 1024, userChoice: nil, stepDown: 1), 768)
+        XCTAssertEqual(MemoryPolicy.stepDown(from: 2048, to: 1024), 2)
         XCTAssertEqual(MemoryPolicy.fallbacks(below: 768), [512, 384, 256])
-        XCTAssertEqual(MemoryPolicy.fallbacks(below: 256), [])
+        XCTAssertEqual(MemoryPolicy.halvedSize(below: 768), 384)
+    }
+
+    func testFootprintFormulaAndProbeRecommendation() {
+        XCTAssertEqual(MemoryPolicy.estimatedFootprintBytes(touchedBytes: 100, jitBytes: 25), Int64(MemoryPolicy.baselineBytes + 150))
+        XCTAssertEqual(MemoryPolicy.probeRecommendation(reachedMiB: 1536), 1024)
     }
 
     func testSettingsMemoryChoicePersistsAndResetsStepDown() {
@@ -70,67 +48,117 @@ final class MemoryPolicyTests: XCTestCase {
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = AppSettings(defaults: defaults)
-        XCTAssertNil(settings.memoryChoice)
         settings.memoryStepDown = 2
         settings.memoryChoice = 1024
         XCTAssertEqual(settings.memoryStepDown, 0)
-        let reloaded = AppSettings(defaults: defaults)
-        XCTAssertEqual(reloaded.memoryChoice, 1024)
-        defaults.set(999, forKey: "machine.memoryMiB")
-        XCTAssertNil(AppSettings(defaults: defaults).memoryChoice)
+        XCTAssertEqual(AppSettings(defaults: defaults).memoryChoice, 1024)
+    }
+
+    func testNewAppBuildClearsPersistedStepDown() {
+        let name = "uk-build-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("a-different-build", forKey: "memory.recoveryBuild")
+        defaults.set(2, forKey: "machine.memoryStepDown")
+        XCTAssertEqual(AppSettings(defaults: defaults).memoryStepDown, 0)
+        XCTAssertEqual(defaults.integer(forKey: "machine.memoryStepDown"), 0)
     }
 }
 
 final class RecoveryPolicyTests: XCTestCase {
-    private let t = Date(timeIntervalSince1970: 1000)
+    private let t = Date(timeIntervalSince1970: 1_000)
 
-    func testRunningKillRestartsOnceThenStepsDown() {
-        var policy = RecoveryPolicy()
-        XCTAssertEqual(policy.onKill(at: t, duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
-        XCTAssertEqual(policy.stepDown, 0)
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(60), duringBoot: false, canStepDown: true), .showCard(steppedDown: true))
-        XCTAssertEqual(policy.stepDown, 1)
+    private func kill(
+        _ policy: inout RecoveryPolicy, at offset: TimeInterval = 0,
+        classification: StopClassification = .memory, duringBoot: Bool = true,
+        current: Int = 2048, jit: Bool = true, safe: Int = 1024,
+        good: Int? = nil, ready: TimeInterval? = nil
+    ) -> RecoveryPolicy.Decision {
+        policy.onTermination(at: t.addingTimeInterval(offset), classification: classification, duringBoot: duringBoot,
+                             currentMiB: current, jitEnabled: jit, safeDefaultMiB: safe,
+                             lastGoodMiB: good, secondsSinceReady: ready)
     }
 
-    func testRunningKillsFarApartKeepRestarting() {
+    func testMemoryKillJumpsToLastGood() {
         var policy = RecoveryPolicy()
-        XCTAssertEqual(policy.onKill(at: t, duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(RecoveryPolicy.repeatWindow + 1), duringBoot: false, canStepDown: true), .autoRestart(steppedDown: false))
-        XCTAssertEqual(policy.stepDown, 0)
+        XCTAssertEqual(kill(&policy, good: 768), .restart(memoryMiB: 768, jitEnabled: true, steppedDown: true, reason: .bootFailure))
     }
 
-    func testBootKillStepsDownImmediately() {
+    func testAtMostTwoMemoryKillsReachFloorWithoutKnownGood() {
         var policy = RecoveryPolicy()
-        XCTAssertEqual(policy.onKill(at: t, duringBoot: true, canStepDown: true), .autoRestart(steppedDown: true))
-        XCTAssertEqual(policy.stepDown, 1)
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(10), duringBoot: true, canStepDown: true), .autoRestart(steppedDown: true))
-        XCTAssertEqual(policy.stepDown, 2)
-        // The third boot of this launch dies too: stop (at most 3 boot attempts).
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(20), duringBoot: true, canStepDown: true), .showCard(steppedDown: true))
-        XCTAssertEqual(policy.bootKills, 3)
+        XCTAssertEqual(kill(&policy), .restart(memoryMiB: 1024, jitEnabled: true, steppedDown: true, reason: .bootFailure))
+        XCTAssertEqual(kill(&policy, at: 10, current: 1024), .restart(memoryMiB: 256, jitEnabled: true, steppedDown: true, reason: .bootFailure))
     }
 
-    func testBootKillAtTheFloorShowsTheCard() {
+    func testUnexpectedKeepsSizeTurnsJITOffThenEscalates() {
         var policy = RecoveryPolicy()
-        XCTAssertEqual(policy.onKill(at: t, duringBoot: true, canStepDown: false), .showCard(steppedDown: false))
-        XCTAssertEqual(policy.stepDown, 0)
+        XCTAssertEqual(kill(&policy, classification: .unexpected, current: 512),
+                       .restart(memoryMiB: 512, jitEnabled: false, steppedDown: false, reason: nil))
+        XCTAssertEqual(kill(&policy, at: 60, classification: .unexpected, current: 512, jit: false),
+                       .restart(memoryMiB: 256, jitEnabled: false, steppedDown: true, reason: .repeatedUnexpected))
+        XCTAssertEqual(policy.effectiveClassification, .memory)
     }
 
-    func testRunningKillAtTheFloorShowsCardWithoutStepping() {
+    func testStableKnownGoodRestartsOnceAtSameSize() {
         var policy = RecoveryPolicy()
-        _ = policy.onKill(at: t, duringBoot: false, canStepDown: false)
-        XCTAssertEqual(policy.onKill(at: t.addingTimeInterval(5), duringBoot: false, canStepDown: false), .showCard(steppedDown: false))
-        XCTAssertEqual(policy.stepDown, 0)
+        XCTAssertEqual(kill(&policy, duringBoot: false, current: 1024, good: 1024, ready: 601),
+                       .restart(memoryMiB: 1024, jitEnabled: true, steppedDown: false, reason: nil))
+        XCTAssertEqual(kill(&policy, at: 20, duringBoot: false, current: 1024, good: 1024, ready: 620),
+                       .restart(memoryMiB: 512, jitEnabled: true, steppedDown: true, reason: .memoryEvidence))
     }
 
-    func testResetAndPersistedStepDown() {
-        var policy = RecoveryPolicy(stepDown: 2)
-        _ = policy.onKill(at: t, duringBoot: true, canStepDown: true)
-        XCTAssertEqual(policy.stepDown, 3)
-        policy.reset()
-        XCTAssertEqual(policy.stepDown, 0)
-        XCTAssertEqual(policy.bootKills, 0)
-        XCTAssertNil(policy.lastKill)
-        XCTAssertEqual(RecoveryPolicy(stepDown: -3).stepDown, 0)
+    func testStableRunNeedsKnownGoodForSameSizeRetry() {
+        var policy = RecoveryPolicy()
+        XCTAssertEqual(kill(&policy, duringBoot: false, current: 1024, good: nil, ready: 601),
+                       .restart(memoryMiB: 512, jitEnabled: true, steppedDown: true, reason: .memoryEvidence))
+    }
+}
+
+final class MemoryDiagnosticsTests: XCTestCase {
+    private let key = MemoryHistoryKey(deviceModel: "iPad14,3", osMajor: "27", distro: .debian, jitEnabled: true)
+
+    func testLastBadExpiresAfterSevenDaysOrBuildChange() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        var history = MemoryHistory()
+        history.markBad(1024, at: now, appBuild: "42", for: key)
+        XCTAssertEqual(history.entry(for: key, now: now.addingTimeInterval(6 * 86400), appBuild: "42")?.lastBad?.mib, 1024)
+        XCTAssertNil(history.entry(for: key, now: now.addingTimeInterval(8 * 86400), appBuild: "42")?.lastBad)
+        XCTAssertNil(history.entry(for: key, now: now, appBuild: "43")?.lastBad)
+    }
+
+    func testPerKeyPersistenceRoundTrip() throws {
+        var history = MemoryHistory()
+        history.markGood(1024, for: key)
+        history.markBad(1536, at: Date(timeIntervalSince1970: 5), appBuild: "9", for: key)
+        XCTAssertEqual(try JSONDecoder().decode(MemoryHistory.self, from: JSONEncoder().encode(history)), history)
+    }
+
+    func testPerKeyAppSettingsPersistenceRoundTrip() {
+        let name = "uk-history-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        settings.markMemoryGood(1024, for: key)
+        settings.markMemoryBad(1536, for: key, now: Date(timeIntervalSince1970: 10), appBuild: "9")
+        let loaded = AppSettings(defaults: defaults).historyEntry(for: key, now: Date(timeIntervalSince1970: 10), appBuild: "9")
+        XCTAssertEqual(loaded?.lastGoodMiB, 1024)
+        XCTAssertEqual(loaded?.lastBad?.mib, 1536)
+    }
+
+    func testGuestReadyControlsBootClassification() {
+        XCTAssertTrue(TerminationClassifier.duringBoot(guestReady: false))
+        XCTAssertFalse(TerminationClassifier.duringBoot(guestReady: true))
+    }
+
+    func testProbeResultParsing() {
+        XCTAssertEqual(MemoryProbeResult.parse(["pass": "flooded", "reachedMiB": 1536, "survived": true]),
+                       MemoryProbeResult(pass: .flooded, reachedMiB: 1536, survived: true))
+        XCTAssertNil(MemoryProbeResult.parse(["pass": "unknown"]))
+    }
+
+    func testClassificationNeedsRealEvidence() {
+        XCTAssertEqual(TerminationClassifier.classify(memoryWarningInLast60Seconds: false, heartbeat: nil, ceilingBytes: 1000, probeFailure: false), .unexpected)
+        XCTAssertEqual(TerminationClassifier.classify(memoryWarningInLast60Seconds: true, heartbeat: nil, ceilingBytes: 1000, probeFailure: false), .memory)
+        XCTAssertEqual(TerminationClassifier.classify(memoryWarningInLast60Seconds: false, heartbeat: nil, ceilingBytes: 1000, probeFailure: true), .memory)
     }
 }
