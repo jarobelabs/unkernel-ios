@@ -14,7 +14,7 @@ struct FeedbackContext: Equatable, Sendable {
     var memoryChoice: Int?
     /// The guest RAM the machine is running with (or will boot with).
     var effectiveMemoryMiB: Int
-    var memoryStepDown: Int
+    var recoveryMiB: Int?
     var appVersion: String
     var buildNumber: String
     /// The hardware model identifier, e.g. "iPhone15,2" (never the device's name).
@@ -34,7 +34,7 @@ struct FeedbackContext: Equatable, Sendable {
             "distro_booted": bootDistro?.rawValue ?? "not booted",
             "memory_setting": memoryChoice.map(String.init) ?? "auto",
             "memory_effective_mib": String(effectiveMemoryMiB),
-            "memory_stepdown": String(memoryStepDown),
+            "memory_recovery_mib": recoveryMiB.map(String.init) ?? "none",
             "build_number": buildNumber,
             "app_version": appVersion,
             "device_model": deviceModel,

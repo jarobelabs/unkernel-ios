@@ -58,11 +58,12 @@ web/src/main.ts: xterm.js  ⇄  unkernel createKernel({ kernel, distro: <debian|
 Bridge:
 - **Page to native:** `webkit.messageHandlers.uk.postMessage({type, …})` sends
   `loaded`, `environment`, `support`, `stage` (boot progress), `running`,
-  `exited`, `error`, `ctrl`, `log`, `diskError`, `openURL` (a tapped link), `net` (socket operations),
+  `bootPhase`, `guestReady`, `mem`, probe progress/results, `exited`, `error`,
+  `ctrl`, `log`, `diskError`, `openURL` (a tapped link), `net` (socket operations),
   and for copy and paste `selection {has}`, `selectMode {on}` and
   `editMenu {x, y, hasSelection}`.
 - **Native to page:** `callAsyncJavaScript` with typed arguments calls
-  `window.UK.input/key/setCtrl/paste/selection/selectAll/setSelectMode/clearSelection/screenText/setFontSize/refit/focus/blur/sync/stats/netStats`,
+  `window.UK.input/key/setCtrl/paste/selection/selectAll/setSelectMode/clearSelection/screenText/setFontSize/refit/focus/blur/sync/stats/netStats/backgroundHeartbeat`,
   and `window.UKNet.event/resolved` for sockets (called synchronously so a
   connection's chunks stay in order). Settings reach the page at load through a
   `window.UK_CONFIG` user script: `{fontSize, persist, distro, network, forceTerminal}`.
@@ -133,8 +134,12 @@ at the next restart) or erase the disk.
 Lifecycle: Restart flushes the disk (`vm.sync()`) and then reloads the page,
 which frees the old kernel's memory. A guest `reboot` reloads automatically,
 at most 3 times a minute. `poweroff` shows a "Start Again" card. If iOS kills
-the web content process (memory pressure), the app shows an error card. Going
-to the background flushes the disk.
+the web content process, the app records the phase and numeric memory proxies;
+public WebKit API supplies no reason, so the default label is "stopped
+unexpectedly" unless independent memory evidence exists. `running` means the
+kernel entered; a separate `guestReady` signal marks a prompt, first input, or
+the 120-second fallback. Going to the background records a heartbeat and
+flushes the disk.
 
 ## Serving the web build: custom scheme, not a loopback server
 

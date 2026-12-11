@@ -117,10 +117,14 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      # App/Web is built by Scripts/build-web.sh and committed, so CI needs no
-      # Node or network for it; this only checks the committed files are intact.
+      # App/Web is built by Scripts/build-web.sh and committed; this check does
+      # not rebuild it. The following step installs Node packages and tests the
+      # source-side bridge logic independently.
       - name: Verify committed web build
         run: cd App/Web && shasum -a 256 -c SHA256SUMS
+
+      - name: Test web bridge logic
+        run: cd web && npm ci && npm test
 
       - name: Test CI signing scripts
         run: python3 -m unittest discover -s Scripts -p 'test_*.py'
@@ -413,12 +417,19 @@ jobs:
       - name: Archive (Release, Apple Distribution)
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
         run: |
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           echo "Build number: $BUILD_NUMBER"
           if [[ -z "${SENTRY_DSN:-}" ]]; then
             echo "::warning::SENTRY_DSN is not set: this build ships with crash reports and shake-to-report off."
+          fi
+          if [[ -z "${POSTHOG_API_KEY:-}" || -z "${POSTHOG_HOST:-}" ]]; then
+            echo "::warning::POSTHOG_API_KEY or POSTHOG_HOST is not set: this build ships with anonymous usage events off."
+          elif [[ "${POSTHOG_HOST}" != https://* ]]; then
+            echo "::warning::POSTHOG_HOST is not HTTPS: this build ships with anonymous usage events off."
           fi
           for attempt in 1 2 3; do
             Scripts/ci_keychain.sh assert
@@ -433,6 +444,8 @@ jobs:
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
               SENTRY_DSN="${SENTRY_DSN:-}" \
+              POSTHOG_API_KEY="${POSTHOG_API_KEY:-}" \
+              POSTHOG_HOST="${POSTHOG_HOST:-}" \
               DEVELOPMENT_TEAM=93ULHT2WRG \
               OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
               -allowProvisioningUpdates \

@@ -30,7 +30,7 @@ final class TelemetryPolicyTests: XCTestCase {
     }
 
     func testBreadcrumbAllowlist() {
-        for crumb in [TelemetryPolicy.Breadcrumb.appLifecycle("background"), .memoryWarning, .vmState("running")] {
+        for crumb in [TelemetryPolicy.Breadcrumb.appLifecycle("background"), .memoryWarning, .vmState("running"), .webContentTerminated("unexpected")] {
             XCTAssertTrue(TelemetryPolicy.allowsBreadcrumb(category: crumb.category, message: crumb.message))
         }
         // SDK automatic categories and anything that could carry terminal or log text are dropped.
@@ -63,7 +63,15 @@ final class TelemetryPolicyTests: XCTestCase {
         XCTAssertTrue(AppSettings(defaults: defaults).shareCrashReports)
     }
 
-    /// The privacy manifest must match App Privacy scenario B exactly.
+    func testShareUsageEventsDefaultsOnAndPersists() {
+        let defaults = freshDefaults()
+        XCTAssertTrue(AppSettings(defaults: defaults).shareUsageEvents)
+        AppSettings(defaults: defaults).shareUsageEvents = false
+        XCTAssertFalse(AppSettings(defaults: defaults).shareUsageEvents)
+        XCTAssertEqual(defaults.object(forKey: "privacy.shareUsageEvents") as? Bool, false)
+    }
+
+    /// The privacy manifest must match crash/feedback plus anonymous Product Interaction analytics.
     func testPrivacyManifestMatchesLabel() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let plist = try XCTUnwrap(
@@ -79,14 +87,18 @@ final class TelemetryPolicyTests: XCTestCase {
                 "NSPrivacyCollectedDataTypeCrashData",
                 "NSPrivacyCollectedDataTypeOtherDiagnosticData",
                 "NSPrivacyCollectedDataTypeOtherUserContent",
+                "NSPrivacyCollectedDataTypeProductInteraction",
             ]
         )
-        XCTAssertEqual(types.count, 3)
+        XCTAssertEqual(types.count, 4)
         for type in types {
             XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
             XCTAssertEqual(type["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+            let name = type["NSPrivacyCollectedDataType"] as? String
             XCTAssertEqual(type["NSPrivacyCollectedDataTypePurposes"] as? [String],
-                           ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
+                           [name == "NSPrivacyCollectedDataTypeProductInteraction"
+                            ? "NSPrivacyCollectedDataTypePurposeAnalytics"
+                            : "NSPrivacyCollectedDataTypePurposeAppFunctionality"])
         }
     }
 }

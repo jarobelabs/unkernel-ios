@@ -43,12 +43,14 @@ nonisolated enum TelemetryPolicy {
         case appLifecycle(String)
         case memoryWarning
         case vmState(String)
+        case webContentTerminated(String)
 
         var category: String {
             switch self {
             case .appLifecycle: "app.lifecycle"
             case .memoryWarning: "device.memory"
             case .vmState: "vm.state"
+            case .webContentTerminated: "webcontent.terminated"
             }
         }
 
@@ -57,6 +59,7 @@ nonisolated enum TelemetryPolicy {
             case let .appLifecycle(state): Self.fixed(state, from: TelemetryPolicy.lifecycleStates)
             case .memoryWarning: "memory warning"
             case let .vmState(state): Self.fixed(state, from: TelemetryPolicy.vmStates)
+            case let .webContentTerminated(classification): Self.fixed(classification, from: ["memory", "unexpected"])
             }
         }
 
@@ -68,7 +71,7 @@ nonisolated enum TelemetryPolicy {
     static let lifecycleStates: Set<String> = ["active", "inactive", "background"]
     static let vmStates: Set<String> = ["starting", "booting", "running", "halted", "failed", "memoryStopped", "unsupported"]
 
-    static let allowedBreadcrumbCategories: Set<String> = ["app.lifecycle", "device.memory", "vm.state"]
+    static let allowedBreadcrumbCategories: Set<String> = ["app.lifecycle", "device.memory", "vm.state", "webcontent.terminated"]
 
     /// A breadcrumb may be kept only if its category is allowlisted and its message is one of
     /// the fixed strings the app itself produces.
@@ -77,6 +80,7 @@ nonisolated enum TelemetryPolicy {
         let allowedMessages: Set<String> = switch category {
         case "app.lifecycle": lifecycleStates.union(["other"])
         case "device.memory": ["memory warning"]
+        case "webcontent.terminated": ["memory", "unexpected", "other"]
         default: vmStates.union(["other"])
         }
         return message.map(allowedMessages.contains) ?? false

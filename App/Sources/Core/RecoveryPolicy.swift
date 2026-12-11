@@ -2,62 +2,118 @@
 
 import Foundation
 
-/// What to do when iOS kills the web content process (out of memory).
-///
-/// - During boot (before the machine reported running): lower guest RAM one
-///   step immediately and boot again, at most `maxBootAttempts` boots per app
-///   launch; at the smallest size, or out of attempts, show the card.
-/// - While running: restart once with the same memory; if it dies again
-///   within `repeatWindow`, lower memory one step and show the card instead
-///   of looping.
+enum StopClassification: String, Codable, Equatable, Sendable {
+    case memory
+    case unexpected
+    case user
+}
+
+/// Pure recovery decisions for WebContent termination. Public WebKit APIs do
+/// not report a reason, so memory is used only when independent evidence says
+/// so; otherwise the first retry keeps RAM and disables JIT.
 struct RecoveryPolicy: Equatable, Sendable {
-    /// A second kill within this window of the previous one is "again".
-    static let repeatWindow: TimeInterval = 120
-    /// Boots per app launch that may end in a boot-time kill (the first boot included).
+    static let repeatedUnexpectedWindow: TimeInterval = 10 * 60
+    static let stableRun: TimeInterval = 10 * 60
+    static let minimumUserActivityRun: TimeInterval = 30
     static let maxBootAttempts = 3
 
+    enum StepReason: String, Codable, Equatable, Sendable {
+        case memoryEvidence = "memory_evidence"
+        case repeatedUnexpected = "repeated_unexpected"
+        case bootFailure = "boot_failure"
+        case probe
+    }
+
     enum Decision: Equatable, Sendable {
-        /// Boot again now; `steppedDown` says the next boot has less memory.
-        case autoRestart(steppedDown: Bool)
-        /// Stop and show the card; the next boot uses the current `stepDown`.
-        case showCard(steppedDown: Bool)
+        case restart(memoryMiB: Int, jitEnabled: Bool, steppedDown: Bool, reason: StepReason?)
+        case stop(memoryMiB: Int, classification: StopClassification)
     }
 
-    /// Memory steps below the configured size, kept until the user changes memory or resets it.
-    var stepDown: Int
-    private(set) var lastKill: Date?
-    /// Boot-time kills in this app launch.
+    private(set) var lastUnexpected: Date?
+    private(set) var lastUnexpectedMiB: Int?
+    private(set) var memoryKills = 0
     private(set) var bootKills = 0
+    private(set) var stableSameSizeRestarted = false
+    /// Classification after applying the repeated-unexpected rule. This lets
+    /// callers persist and report the same classification that drove recovery.
+    private(set) var effectiveClassification: StopClassification?
 
-    init(stepDown: Int = 0, lastKill: Date? = nil) {
-        self.stepDown = max(0, stepDown)
-        self.lastKill = lastKill
-    }
+    mutating func onTermination(
+        at now: Date,
+        classification initial: StopClassification,
+        duringBoot: Bool,
+        currentMiB: Int,
+        jitEnabled: Bool,
+        safeDefaultMiB: Int,
+        lastGoodMiB: Int?,
+        secondsSinceReady: TimeInterval?,
+        mayDisableJIT: Bool = true
+    ) -> Decision {
+        if duringBoot { bootKills += 1 }
 
-    /// - Parameters:
-    ///   - duringBoot: the machine had not reported running yet.
-    ///   - canStepDown: the next boot's memory is above the smallest size.
-    mutating func onKill(at now: Date, duringBoot: Bool, canStepDown: Bool) -> Decision {
-        defer { lastKill = now }
-        if duringBoot {
-            bootKills += 1
-            if canStepDown { stepDown += 1 }
-            if !canStepDown || bootKills >= Self.maxBootAttempts {
-                return .showCard(steppedDown: canStepDown)
+        var classification = initial
+        var repeatedUnexpected = false
+        if classification == .unexpected {
+            repeatedUnexpected = lastUnexpectedMiB == currentMiB
+                && lastUnexpected.map { now.timeIntervalSince($0) <= Self.repeatedUnexpectedWindow } == true
+                && !jitEnabled
+            lastUnexpected = now
+            lastUnexpectedMiB = currentMiB
+            if !repeatedUnexpected {
+                effectiveClassification = .unexpected
+                if bootKills >= Self.maxBootAttempts {
+                    let next = Self.nextMemoryMiB(
+                        currentMiB: currentMiB, safeDefaultMiB: safeDefaultMiB,
+                        lastGoodMiB: lastGoodMiB, memoryKills: memoryKills + 1
+                    )
+                    return .stop(memoryMiB: next, classification: .unexpected)
+                }
+                return .restart(memoryMiB: currentMiB, jitEnabled: mayDisableJIT ? false : jitEnabled,
+                                steppedDown: false, reason: nil)
             }
-            return .autoRestart(steppedDown: true)
+            classification = .memory
         }
-        if let last = lastKill, now.timeIntervalSince(last) < Self.repeatWindow {
-            if canStepDown { stepDown += 1 }
-            return .showCard(steppedDown: canStepDown)
+
+        guard classification == .memory else {
+            effectiveClassification = classification
+            return .stop(memoryMiB: currentMiB, classification: classification)
         }
-        return .autoRestart(steppedDown: false)
+        effectiveClassification = .memory
+
+        let wasStable = (secondsSinceReady ?? 0) >= Self.stableRun
+        if wasStable, !stableSameSizeRestarted, lastGoodMiB.map({ $0 >= currentMiB }) == true {
+            stableSameSizeRestarted = true
+            return .restart(memoryMiB: currentMiB, jitEnabled: jitEnabled, steppedDown: false, reason: nil)
+        }
+
+        memoryKills += 1
+        if currentMiB <= MemoryPolicy.floor {
+            return .stop(memoryMiB: currentMiB, classification: .memory)
+        }
+
+        let next = Self.nextMemoryMiB(
+            currentMiB: currentMiB, safeDefaultMiB: safeDefaultMiB,
+            lastGoodMiB: lastGoodMiB, memoryKills: memoryKills
+        )
+        let reason: StepReason = repeatedUnexpected ? .repeatedUnexpected : (duringBoot ? .bootFailure : .memoryEvidence)
+        if bootKills >= Self.maxBootAttempts {
+            return .stop(memoryMiB: next, classification: .memory)
+        }
+        return .restart(memoryMiB: next, jitEnabled: jitEnabled, steppedDown: next < currentMiB, reason: reason)
     }
 
-    /// The user picked another memory size or reset the override.
-    mutating func reset() {
-        stepDown = 0
-        lastKill = nil
-        bootKills = 0
+    mutating func resetBootKills() { bootKills = 0 }
+    mutating func reset() { self = RecoveryPolicy() }
+
+    private static func nextMemoryMiB(
+        currentMiB: Int,
+        safeDefaultMiB: Int,
+        lastGoodMiB: Int?,
+        memoryKills: Int
+    ) -> Int {
+        if let lastGoodMiB, lastGoodMiB < currentMiB { return lastGoodMiB }
+        if memoryKills >= 2 { return MemoryPolicy.floor }
+        if currentMiB > safeDefaultMiB { return safeDefaultMiB }
+        return MemoryPolicy.halvedSize(below: currentMiB)
     }
 }
