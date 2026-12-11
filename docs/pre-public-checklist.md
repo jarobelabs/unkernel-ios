@@ -14,7 +14,7 @@ point to this repository as the app's source.
   `source@jarobe.dev`), change it in `SOURCE-OFFER.md` (and its bundled copy) and
   in `SourceOffer.contactEmail` (`App/Sources/Core/PackageManifest.swift`). A
   unit test keeps the two in step. **Open.**
-- **Custom App Store Connect EULA:** not done. See README › Licensing ›
+- **Custom App Store Connect EULA:** not done. See [LICENSING.md](LICENSING.md) ›
   App Store distribution. **Open.**
 
 ## Package manifests
@@ -31,7 +31,7 @@ point to this repository as the app's source.
   `libgnutls30t64`. The source links for them are complete.
 - Homebrew's `erofs-utils` can't read the images, because they are
   zstd-compressed and it is built without zstd. `Scripts/build-erofs-utils.sh`
-  builds a pinned copy that can (see README › Rebuilding the web bundle).
+  builds a pinned copy that can (see [RELEASING.md](RELEASING.md) › Rebuilding the web bundle).
 - `PackageManifestTests` was not run after the TSVs were added: the simulator
   was off limits in that session. The two tests that failed for want of the
   TSVs had their checks repeated by a script, and all passed. CI runs the
@@ -81,8 +81,9 @@ All of them now say GPL-2.0-or-later. Because the
 same holder relicenses them, nobody else's consent is needed. Code that
 landed earlier under MIT stays usable under MIT by anyone who already has it.
 
-Branches not yet merged (for example JAR-329's Sentry telemetry) add new
-Swift files that need the same SPDX header when they land.
+Branches not yet merged (as of 2026-12-10: JAR-319 multiple machines, JAR-325
+privacy manifest, JAR-328 iOS 27) may add new Swift files, which need the same
+SPDX header when they land.
 
 ## CI: secrets
 
