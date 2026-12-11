@@ -199,12 +199,14 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
 `.github/workflows/testflight.yml` runs on the org's self-hosted Mac mini runner
 (labels `self-hosted, macOS, ARM64, mac-mini`):
 
-- **`test`**, on pull requests, pushes to `main` and manual runs: fetch the
+Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
+
+- **`test`**, on eligible pull requests and pushes to `main`, and manual runs: fetch the
   distro images, generate the project, verify the web bundle checksums, run the
   signing-script tests, then build and test on a per-run simulator from a copy
   of the checkout on the internal disk. One run per branch, and simulator jobs
   are serialised.
-- **`publish`**, on every push to `main` (or a manual run with `publish=true`):
+- **`publish`**, on eligible pushes to `main` (or a manual run with `publish=true`):
   manual Apple Distribution signing from an isolated keychain, archive in
   Release with the build number set to the commit count, export and upload to
   TestFlight, then add the build to every internal group.
