@@ -112,7 +112,7 @@ final class TerminalHostView: UIView {
         // A held arrow key must not keep firing across a rotation.
         bar.stopRepeating()
         // The edit menu points at a spot that moves with the layout.
-        webView.dismissEditMenu()
+        webView?.dismissEditMenu()
         settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
