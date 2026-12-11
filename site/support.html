@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unkernel Support</title>
+<meta name="description" content="Get help with Unkernel for iPhone and iPad: contact, reporting a bug, common questions.">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<img src="/icon.png" alt="" width="36" height="36">
+<a class="brand" href="/">Unkernel</a>
+<nav><a href="/privacy">Privacy</a><a href="/support">Support</a></nav>
+</header>
+<main>
+<h1>Support</h1>
+<p class="lead">Help with Unkernel for iPhone and iPad.</p>
+
+<h2>Contact</h2>
+<p>Email <a href="mailto:shuff@jarobe.dev?subject=Unkernel%20support">shuff@jarobe.dev</a> with your app version and build (Settings &rsaquo; About), your device model and your iOS version. Please don't include passwords, keys or other private data.</p>
+<p>Source-code requests and bug reports are also welcome as issues at <a href="https://github.com/jarobelabs/unkernel-ios/issues">github.com/jarobelabs/unkernel-ios</a>.</p>
+
+<h2>Report a bug from the app</h2>
+<p>Shake your device to open <strong>Report a Bug</strong>. Write a description, choose whether to include a screenshot, and tap Send. Nothing is sent until you tap Send. A screenshot can show whatever is on your terminal, so leave it out if the screen shows anything private.</p>
+
+<h2>Questions</h2>
+<h3>Which devices and software does it need?</h3>
+<p>An iPhone or iPad running iOS or iPadOS 27 or later. The kernel needs WebAssembly JSPI, which older versions of iOS don't have, so the app shows an explanation there instead.</p>
+
+<h3>The machine stops or restarts at higher memory settings.</h3>
+<p>iOS limits how much memory an app's web view can use, and the limit differs between devices. Unkernel chooses a default for your device and remembers the last size that worked. If it stops, open Settings and choose a smaller memory size. <strong>Measure memory limit</strong> in Settings tests what your device can handle. Restart the machine afterward.</p>
+
+<h3>How do I use it without the internet?</h3>
+<p>Turn <strong>Network</strong> off in Settings. Both Linux images and the kernel are inside the app, so the shell works fully offline.</p>
+
+<h3>How do I install programs?</h3>
+<p>With the network on, use <code>apt install</code> on Debian or <code>apk add</code> on Alpine. Packages come from Debian's or Alpine's own mirrors and run only inside the virtual machine.</p>
+
+<h3>Where are my files, and how do I erase them?</h3>
+<p>In the app's private storage on your device. Settings &rsaquo; <strong>Erase Saved Data</strong> resets a machine's disk without deleting the app. Deleting the app removes everything.</p>
+
+<h3>Can I switch between Debian and Alpine?</h3>
+<p>Yes. Choose the distribution in Settings. The change applies at the next restart.</p>
+
+<h3>How do I turn off crash reports and analytics?</h3>
+<p>In Settings &rsaquo; Privacy, turn off <strong>Share Crash Reports</strong> (applies at the next launch) and <strong>Share anonymous usage events</strong>. Details are in the <a href="/privacy">Privacy Policy</a>.</p>
+
+<h3>Where is the source code?</h3>
+<p>At <a href="https://github.com/jarobelabs/unkernel-ios">github.com/jarobelabs/unkernel-ios</a>. Settings &rsaquo; Acknowledgements shows the licenses and the written source offer for the GPL and LGPL components.</p>
+</main>
+<footer>
+<p>&copy; 2026 Patrick Shuff. Unkernel for iPhone and iPad is free software under the GNU GPL, version 2 or later. Debian is a registered trademark of Software in the Public Interest, Inc. Apple, iPhone and iPad are trademarks of Apple Inc.</p>
+<p><a href="/privacy">Privacy Policy</a> &middot; <a href="/support">Support</a> &middot; <a href="https://github.com/jarobelabs/unkernel-ios">Source code</a></p>
+</footer>
+</body>
+</html>

@@ -74,8 +74,8 @@ What is in `main` (each item is documented where linked):
   built in ([docs/TELEMETRY.md](docs/TELEMETRY.md)).
 - **Acknowledgements** in Settings: the app's license, written source offer,
   kernel, SDK and xterm notices, and a searchable package list for each distro.
-- **In-app links** to the Privacy Policy and Support pages (planned for
-  `unkernel.jarobe.dev`, not live yet) and to the source.
+- **In-app links** to the Privacy Policy and Support pages at
+  `unkernel.jarobe.dev` (live, source in [`site/`](site/)) and to the source.
 
 In progress, not in `main`: the first-launch
 Debian/Alpine chooser (JAR-318), Patrick's App Store Connect/privacy-policy
@@ -308,7 +308,7 @@ must be settled before the repository goes public.
 
 ## Links
 
-- App site and policy pages (planned): `https://unkernel.jarobe.dev`, `/privacy`, `/support`
+- App site and policy pages (live): `https://unkernel.jarobe.dev`, `/privacy`, `/support` (source in [`site/`](site/README.md))
 - Upstream project: <https://unkernel.dev>, <https://github.com/pithings/unkernel>
 - Linear: team `JAR`, issues JAR-317 to JAR-342 (Unkernel iOS)
 - Open PRs at the time of writing: [#3](https://github.com/jarobelabs/unkernel-ios/pull/3) iOS 27, [#11](https://github.com/jarobelabs/unkernel-ios/pull/11) privacy manifest, [#13](https://github.com/jarobelabs/unkernel-ios/pull/13) multiple machines

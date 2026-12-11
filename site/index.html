@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unkernel: a Linux shell for iPhone and iPad</title>
+<meta name="description" content="Unkernel boots a real Linux kernel, compiled to WebAssembly, to a Debian or Alpine shell on your iPhone or iPad.">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<img src="/icon.png" alt="" width="36" height="36">
+<a class="brand" href="/">Unkernel</a>
+<nav><a href="/privacy">Privacy</a><a href="/support">Support</a></nav>
+</header>
+<main>
+<section class="hero">
+<img src="/icon.png" alt="Unkernel app icon" width="96" height="96">
+<h1>Unkernel</h1>
+<p class="lead">A Linux shell for iPhone and iPad. It boots a real Linux kernel, compiled to WebAssembly, to a Debian or Alpine command line, right inside the app.</p>
+<p><span class="badge">Free</span><span class="badge">Requires iOS / iPadOS 27</span><span class="badge">Open source (GPL-2.0-or-later)</span></p>
+<p><strong>Coming soon to the App Store.</strong></p>
+</section>
+
+<h2>What it does</h2>
+<ul>
+<li><strong>A real Linux kernel.</strong> Debian 13 (default) or Alpine 3.24, with a terminal and a keyboard bar built for touch. Both images are bundled, so it works with no internet connection.</li>
+<li><strong>Networking, if you want it.</strong> Programs such as <code>ssh</code>, <code>curl</code>, <code>git</code> and <code>apt</code> make TCP connections through your device's own internet connection. A switch in Settings keeps the machine fully offline.</li>
+<li><strong>Your files stay with you.</strong> The machine's disk is kept in the app's private storage on your device. There's no account and no cloud.</li>
+<li><strong>Multiple machines</strong> with their own disks, and a built-in memory probe that finds what your device can handle.</li>
+</ul>
+
+<h2>Good to know</h2>
+<ul>
+<li>It's a single-CPU virtual machine running inside a web view, so it's much slower than a native computer. It's a tool for learning, scripting and tinkering, not a replacement for a laptop.</li>
+<li>Programs you install run only inside the virtual machine. They never run as native iOS code and cannot call iOS APIs.</li>
+<li>WebAssembly JSPI, which the kernel needs, ships with iOS 27 and iPadOS 27. Older versions can't run it.</li>
+</ul>
+
+<h2>Open source</h2>
+<p>The app's code is licensed GPL-2.0-or-later. The Linux kernel and the Debian and Alpine packages keep their own licenses, and the app includes a written offer for their source code (Settings &rsaquo; Acknowledgements). Source: <a href="https://github.com/jarobelabs/unkernel-ios">github.com/jarobelabs/unkernel-ios</a>. Unkernel is built on <a href="https://unkernel.dev">unkernel</a>, the WebAssembly Linux kernel and SDK.</p>
+
+<h2>Privacy</h2>
+<p>No account, no ads and no tracking. The app can send anonymous usage events and crash reports, and you can turn both off in Settings. Read the <a href="/privacy">Privacy Policy</a>. Need help? See <a href="/support">Support</a>.</p>
+</main>
+<footer>
+<p>&copy; 2026 Patrick Shuff. Unkernel for iPhone and iPad is free software under the GNU GPL, version 2 or later. Debian is a registered trademark of Software in the Public Interest, Inc. Apple, iPhone and iPad are trademarks of Apple Inc.</p>
+<p><a href="/privacy">Privacy Policy</a> &middot; <a href="/support">Support</a> &middot; <a href="https://github.com/jarobelabs/unkernel-ios">Source code</a></p>
+</footer>
+</body>
+</html>
