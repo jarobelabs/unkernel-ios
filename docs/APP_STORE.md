@@ -37,7 +37,7 @@ Related: [Releasing](RELEASING.md) · [Telemetry](TELEMETRY.md) · [Licensing](L
 | --- | --- | --- |
 | Privacy and support pages at `unkernel.jarobe.dev` | **Live (2026-12-10).** `/`, `/privacy` and `/support` return HTTP 200 over HTTPS. Source is `site/` (Vercel project `unkernel-site`, see [site/README.md](../site/README.md)). The privacy policy covers PostHog product analytics, Sentry crash and diagnostic data and the opt-outs. Still to do: enter the URLs in App Store Connect | JAR-332 (Done) |
 | iOS 27 deployment target and Xcode 27 | PR 3 open; blocked on Xcode 27 on the Mac mini | JAR-328 (Backlog) |
-| Export compliance | `Info.plist` has `ITSAppUsesNonExemptEncryption=false` today. The bundled userland includes TLS, SSH and GPG, so the recommendation is `true`, which brings an annual BIS self-classification report. The owner has not made the call | JAR-330 (Backlog) |
+| Export compliance | On 2026-12-10, Patrick classified Unkernel as mass-market `5D992.c` because the bundled Debian and Alpine images contain TLS, SSH and GPG libraries. `Info.plist` sets `ITSAppUsesNonExemptEncryption` to `true` | JAR-330 |
 | Privacy manifest | `App/PrivacyInfo.xcprivacy` is in `main`; PR 11 (add the privacy manifest) is still open | JAR-325 (In Progress) |
 | iPad boot reliability | The VM is killed on an M2 iPad even at 256 MiB; no proof the app boots reliably on an iPad and iPhone yet. App Review rejects for crashes (2.1) | JAR-342 (In Progress) |
 | Screenshots | Capture script is merged; it needs Xcode 27 with an iOS 27 simulator runtime, which the Mac mini does not have yet | JAR-331 (Done) / JAR-328 |
