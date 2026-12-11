@@ -113,3 +113,9 @@ allowlists/body rules.
 **Before the next App Review submission, Patrick must update App Store
 Connect's App Privacy answers and the published privacy policy:** Product
 Interaction, not linked to the user, not used for tracking, purpose Analytics.
+
+The published policy is `site/privacy.html`, served at
+<https://unkernel.jarobe.dev/privacy>. It already describes the PostHog events and
+the Sentry reports and both opt-outs. Update it in the same change whenever
+what the app sends changes. The App Store Connect answers are in
+[APP_STORE.md](APP_STORE.md#app-privacy-answers-build-28-and-later).
