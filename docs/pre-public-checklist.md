@@ -102,34 +102,15 @@ Audit of `.github/workflows/testflight.yml`, `asc-crashes.yml` and
 - The keychain password is random per run (`openssl rand`). It is masked with
   `::add-mask::` before going into `$GITHUB_ENV`. `Scripts/ci_keychain.sh`
   passes it only as an argument and never prints it.
-- Note: the publish job passes `--tester-email patrick@shuff.me` to
-  `distribute_testflight.py`. That personal address becomes public with the
-  repository. Move it to a repository variable or secret if that isn't wanted.
-  **Open.**
+- The TestFlight distribution step and the optional tester lookup in ASC
+  diagnostics use the `TESTFLIGHT_TESTER_EMAIL` repository variable. Configure
+  it before merging. The tester email remains in Git history, which was left
+  intact.
 
-## CI: self-hosted runner (blocker)
+## CI: self-hosted runner
 
-**Blocker.** Every job (`test`, `publish`, and the two manual ASC
-workflows) runs on the org's self-hosted `mac-mini` runner. `test` triggers
-on `pull_request`. The org convention is that public repositories must not use
-that runner: in a public repo, a fork's pull request would run arbitrary code
-on the Mac mini, which holds the org's signing keychain and runner credentials.
-
-Options:
-
-1. Move `test` to GitHub-hosted `macos-*` runners. Keep `publish` and the
-   manual ASC workflows on the self-hosted runner, gated to `push` to `main`
-   and `workflow_dispatch`. Neither can be triggered from a fork.
-2. Keep everything self-hosted. Drop the `pull_request` trigger, run `test`
-   only on `push`, and set "Require approval for all outside collaborators"
-   for fork workflows.
-
-**Recommendation: option 1.** Fork PRs still get CI, and only trusted events
-reach the Mac mini. The cost is that GitHub-hosted macOS minutes are billed
-for private repositories but free for public ones, and the hosted image's
-Xcode and simulator versions must be pinned in the workflow, since the Mac
-mini currently selects them on the machine. This PR leaves the change alone:
-it needs a hosted-runner Xcode/iOS 27 simulator check, which is not trivial.
+Fork PRs cannot run on the self-hosted runners. The TestFlight workflow runs
+on pushes to `main` and manual dispatches. Both ASC diagnostics are manual.
 
 ## Secrets in history
 

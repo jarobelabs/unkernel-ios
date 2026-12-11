@@ -6,7 +6,7 @@ name: Unkernel iOS CI + TestFlight
 # target it — no per-repo runner registration. Xcode is selected on the machine
 # itself, so this workflow never runs `xcode-select`; it only prints the toolchain.
 #
-#   test:    pull requests, pushes to main, manual dispatch
+#   test:    pushes to main, manual dispatch
 #   publish: push to main, or a manual dispatch with publish=true
 #            (provision -> archive -> export -> upload to TestFlight ->
 #            internal testers), needs: test. Same model as textvault-ios: Manual
@@ -18,7 +18,6 @@ name: Unkernel iOS CI + TestFlight
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       publish:
@@ -33,11 +32,8 @@ on:
 concurrency:
   # One run per branch; a newer push cancels an in-flight (including publishing) run.
   # One runner serves the whole org, so a superseded run must not hold it.
-  # Keyed on the branch name (head_ref for PRs, ref_name otherwise), not
-  # github.ref, so a push and a pull_request run for the same branch share one
-  # group instead of running side by side (refs/heads/x vs refs/pull/N/merge).
   # Pushes to main resolve to ios-main.
-  group: ios-${{ github.head_ref || github.ref_name }}
+  group: ios-${{ github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -493,11 +489,14 @@ jobs:
       # The upload already succeeded; waiting on processing or a group quirk
       # must not mark the publish failed.
       - name: Make build available to internal TestFlight testers
+        if: ${{ vars.TESTFLIGHT_TESTER_EMAIL != '' }}
         continue-on-error: true
         env:
           ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          TESTFLIGHT_TESTER_EMAIL: ${{ vars.TESTFLIGHT_TESTER_EMAIL }}
         run: |
           set -euo pipefail
+          printf '::add-mask::%s\n' "$TESTFLIGHT_TESTER_EMAIL"
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           if [[ ! -x "$RUNNER_TEMP/ascenv/bin/python" ]]; then
             python3 -m venv "$RUNNER_TEMP/ascenv"
@@ -507,7 +506,7 @@ jobs:
             --bundle-id dev.jarobe.unkernel \
             --build-number "$BUILD_NUMBER" \
             --group-name "Internal Testers" \
-            --tester-email patrick@shuff.me
+            --tester-email "$TESTFLIGHT_TESTER_EMAIL"
 
       - name: Clean up
         if: always()
