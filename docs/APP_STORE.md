@@ -119,8 +119,3 @@ Enter these in App Store Connect › App Privacy. They match
 Not collected: Contact Info, Health and Fitness, Financial Info, Location,
 Sensitive Info, Contacts, Browsing History, Search History, Identifiers (User ID,
 Device ID), Purchases, Performance Data, Other Data, Photos or Videos, Audio.
-
-Follow-up for the manifest: `PrivacyInfo.xcprivacy` declares Other Diagnostic Data
-for App Functionality only. PostHog also sends device RAM, memory size, JIT flag
-and boot time, so add the `Analytics` purpose there (and in its unit test) to
-match the App Store Connect answer above.

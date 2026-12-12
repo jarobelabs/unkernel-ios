@@ -18,7 +18,15 @@ name: Unkernel iOS CI + TestFlight
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       publish:
