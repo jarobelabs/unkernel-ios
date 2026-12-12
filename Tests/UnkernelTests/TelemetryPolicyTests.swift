@@ -71,7 +71,7 @@ final class TelemetryPolicyTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: "privacy.shareUsageEvents") as? Bool, false)
     }
 
-    /// The privacy manifest must match crash/feedback plus anonymous Product Interaction analytics.
+    /// The privacy manifest must match the App Store Connect App Privacy answers.
     func testPrivacyManifestMatchesLabel() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let plist = try XCTUnwrap(
@@ -81,24 +81,24 @@ final class TelemetryPolicyTests: XCTestCase {
         XCTAssertEqual((plist["NSPrivacyTrackingDomains"] as? [String])?.count ?? 0, 0)
 
         let types = try XCTUnwrap(plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
-        XCTAssertEqual(
-            Set(types.compactMap { $0["NSPrivacyCollectedDataType"] as? String }),
-            [
-                "NSPrivacyCollectedDataTypeCrashData",
-                "NSPrivacyCollectedDataTypeOtherDiagnosticData",
-                "NSPrivacyCollectedDataTypeOtherUserContent",
-                "NSPrivacyCollectedDataTypeProductInteraction",
-            ]
-        )
-        XCTAssertEqual(types.count, 4)
+        let functionality = "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+        let analytics = "NSPrivacyCollectedDataTypePurposeAnalytics"
+        let expectedPurposes = [
+            "NSPrivacyCollectedDataTypeCrashData": [functionality],
+            "NSPrivacyCollectedDataTypeOtherDiagnosticData": [functionality, analytics],
+            "NSPrivacyCollectedDataTypeOtherUserContent": [functionality],
+            "NSPrivacyCollectedDataTypeProductInteraction": [analytics],
+        ]
+        XCTAssertEqual(Set(types.compactMap { $0["NSPrivacyCollectedDataType"] as? String }),
+                       Set(expectedPurposes.keys))
+        XCTAssertEqual(types.count, expectedPurposes.count)
         for type in types {
-            XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, false)
-            XCTAssertEqual(type["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
-            let name = type["NSPrivacyCollectedDataType"] as? String
-            XCTAssertEqual(type["NSPrivacyCollectedDataTypePurposes"] as? [String],
-                           [name == "NSPrivacyCollectedDataTypeProductInteraction"
-                            ? "NSPrivacyCollectedDataTypePurposeAnalytics"
-                            : "NSPrivacyCollectedDataTypePurposeAppFunctionality"])
+            let name = try XCTUnwrap(type["NSPrivacyCollectedDataType"] as? String)
+            let expected = try XCTUnwrap(expectedPurposes[name])
+            let purposes = try XCTUnwrap(type["NSPrivacyCollectedDataTypePurposes"] as? [String])
+            XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, false, name)
+            XCTAssertEqual(type["NSPrivacyCollectedDataTypeTracking"] as? Bool, false, name)
+            XCTAssertEqual(purposes.sorted(), expected.sorted(), name)
         }
     }
 }

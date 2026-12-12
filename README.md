@@ -7,16 +7,15 @@ network off. It is [unkernel.dev](https://unkernel.dev) in a native shell: the
 [`unkernel`](https://github.com/pithings/unkernel) SDK and kernel run in a
 `WKWebView` and an [xterm.js](https://xtermjs.org) terminal, served from the app
 bundle through an `unkernel://` URL scheme. SwiftUI provides the native parts:
-keyboard bar, settings, licenses and the screen shown on unsupported iOS
-versions.
+keyboard bar, settings, licenses and a fallback screen for a WebKit that can't
+run the kernel.
 
 > **Requires iOS / iPadOS 27.** unkernel needs WebAssembly JSPI
 > (`WebAssembly.Suspending` / `WebAssembly.promising`), which WebKit ships
-> starting with Safari 27. Older versions show a "Requires iOS 27 or later"
-> screen listing what `checkSupport()` found missing. **Today's `main` still
-> has deployment target iOS 17.0**, so the app installs on older devices and
-> explains itself. The change to 27.0 is [PR 3](https://github.com/jarobelabs/unkernel-ios/pull/3)
-> (JAR-328), blocked until Xcode 27 is installed on the CI Mac mini.
+> starting with Safari 27. The deployment target is iOS 27.0 (JAR-328), so the
+> App Store hides the app from older devices. `UnsupportedView` stays only as a
+> defensive fallback: if the web view ever reports no JSPI, it lists what
+> `checkSupport()` found missing instead of showing a broken terminal.
 
 ## Status
 
@@ -140,9 +139,10 @@ Full details and the reasoning behind custom scheme versus a loopback server are
 
 **To build and test locally:**
 
-- macOS with Xcode (CI uses Xcode 26.6 today; Xcode 27 is needed for the iOS 27
-  deployment target and to run a real boot in the simulator, because older
-  simulator runtimes have no JSPI).
+- macOS with **Xcode 27** (iOS 27 SDK) and an iOS 27 or later simulator runtime,
+  since iOS 27.0 is the deployment target. CI uses Xcode 27.2 at
+  `/Applications/Xcode-27.2.app` through `DEVELOPER_DIR` (the runner's
+  `xcode-select` is left unchanged).
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 - `curl` and `shasum` (to fetch `debian.erofs`).
 - Only if you rebuild the web bundle: Node 20+ and, for package manifests,
@@ -199,12 +199,14 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
 `.github/workflows/testflight.yml` runs on the org's self-hosted Mac mini runner
 (labels `self-hosted, macOS, ARM64, mac-mini`):
 
+Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
+
 - **`test`**, on pushes to `main` and manual runs: fetch the
   distro images, generate the project, verify the web bundle checksums, run the
   signing-script tests, then build and test on a per-run simulator from a copy
   of the checkout on the internal disk. One run per branch, and simulator jobs
   are serialised.
-- **`publish`**, on every push to `main` (or a manual run with `publish=true`):
+- **`publish`**, on eligible pushes to `main` (or a manual run with `publish=true`):
   manual Apple Distribution signing from an isolated keychain, archive in
   Release with the build number set to the commit count, export and upload to
   TestFlight, then add the build to internal groups if the

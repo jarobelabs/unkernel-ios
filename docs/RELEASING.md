@@ -8,8 +8,7 @@ Related: [Contributing](CONTRIBUTING.md) · [App Store](APP_STORE.md) · [Teleme
 - Build number: **the commit count of `main`** (`git rev-list --count HEAD`),
   set by the `publish` job. `CURRENT_PROJECT_VERSION` in `project.yml` is only
   the local default (`1`). Because the number is a commit count, it goes up with
-  every merge, including docs-only merges, and a build is produced for every
-  merge to `main`.
+  every merge, including merges that skip TestFlight.
 - Known builds: build 8 (the one that crashed on rotation, see
   [Architecture](ARCHITECTURE.md)); build 23 (1.0.0), which SWE confirmed was
   processed and available to Internal Testers; build 24 is the latest known.
@@ -18,9 +17,12 @@ Related: [Contributing](CONTRIBUTING.md) · [App Store](APP_STORE.md) · [Teleme
 ## Pipeline at a glance
 
 1. A change lands on `main` by pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-2. `test` runs on the self-hosted Mac mini on pushes to `main` and manual dispatches.
-3. On a push to `main`, `publish` archives, signs, uploads to TestFlight. It adds
-   the build to internal groups if `TESTFLIGHT_TESTER_EMAIL` is set.
+2. `test` runs on the self-hosted Mac mini on pushes to `main` and manual
+   dispatches. Changes limited to `site/**`, `docs/**` or Markdown files skip
+   the workflow.
+3. On an eligible push to `main`, `publish` archives, signs, uploads to
+   TestFlight. It adds the build to internal groups if `TESTFLIGHT_TESTER_EMAIL`
+   is set. Manual runs can publish with `publish=true`.
 4. Nothing is ever submitted to App Review by CI. Submission is a manual step
    that needs the owner's explicit yes.
 

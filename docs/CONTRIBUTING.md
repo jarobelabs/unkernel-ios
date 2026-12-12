@@ -22,9 +22,9 @@ Related: [README](../README.md) · [Releasing](RELEASING.md) · [Architecture](A
 
 ## Merging has a cost
 
-Every merge to `main` runs `publish`: it archives, signs and uploads a TestFlight
-build whose number is the commit count. Do not merge half-finished work, and
-expect docs-only merges to produce a build too. CI never submits to App Review.
+Merges to `main` that change files outside `site/**`, `docs/**` and Markdown
+files run `publish`. It archives, signs and uploads a TestFlight build whose
+number is the commit count. CI never submits to App Review.
 
 ## Ground rules
 

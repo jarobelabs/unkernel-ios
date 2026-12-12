@@ -105,14 +105,17 @@ when an event is queued and again before each network request; turning it off
 drops pending events and sends nothing further. The footer says there are no
 identifiers, no IP address, and no terminal content.
 
-`App/PrivacyInfo.xcprivacy` now declares Product Interaction only, not linked,
-not tracking, for Analytics. The existing crash/diagnostic/feedback declarations
-remain App Functionality. Unit tests pin the four declarations and all analytics
-allowlists/body rules.
+### App Store Connect App Privacy answers
 
-**Before the next App Review submission, Patrick must update App Store
-Connect's App Privacy answers and the published privacy policy:** Product
-Interaction, not linked to the user, not used for tracking, purpose Analytics.
+Record these answers in App Store Connect before the next App Review submission.
+The app privacy manifest and its unit test use the same purposes.
+
+| Data type | Linked to the user | Used for tracking | Purposes | Source |
+| --- | --- | --- | --- | --- |
+| Crash Data | No | No | App Functionality | Sentry crash reports |
+| Other Diagnostic Data | No | No | App Functionality, Analytics | Sentry diagnostic context and PostHog device RAM (`device_ram_gb`), guest memory size (`memory_mib`), JIT flag (`jit_enabled`), and boot time to the guest-ready signal (`boot_ms`) |
+| Product Interaction | No | No | Analytics | PostHog product events |
+| Other User Content | No | No | App Functionality | User-submitted bug report and optional screenshot |
 
 The published policy is `site/privacy.html`, served at
 <https://unkernel.jarobe.dev/privacy>. It already describes the PostHog events and

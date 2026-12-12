@@ -17,7 +17,8 @@ final class VMController: NSObject {
         /// The page is booting the kernel.
         case booting(detail: String, progress: Double?)
         case running
-        /// This WebKit cannot run unkernel (no JSPI before iOS 27).
+        /// This WebKit reports no JSPI, so it cannot run unkernel. Defensive
+        /// fallback only: the deployment target, iOS 27, ships JSPI.
         case unsupported(problems: [String])
         case failed(message: String)
         case halted(message: String)

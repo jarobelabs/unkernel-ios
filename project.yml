@@ -2,7 +2,7 @@ name: Unkernel
 
 options:
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "27.0"
   createIntermediateGroups: true
 
 # Crash reports and shake-to-report user feedback (App/Sources/Telemetry).
@@ -65,7 +65,6 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
-        ITSAppUsesNonExemptEncryption: false
         SentryDSN: $(SENTRY_DSN)
         PostHogAPIKey: $(POSTHOG_API_KEY)
         PostHogHost: $(POSTHOG_HOST)
@@ -112,8 +111,10 @@ targets:
         # XCTestCase's overrides are nonisolated; see checkride-ios.
         SWIFT_DEFAULT_ACTOR_ISOLATION: Nonisolated
 
-  # Drives the real app (DEBUG build, -UKForceTerminal bypasses the JSPI gate)
-  # through rotations with the keyboard up while tapping and holding the
+  # Drives the real app (DEBUG build; -UKForceTerminal shows the terminal
+  # without booting a kernel, so the test stays fast and deterministic, and is
+  # only a safety net for the JSPI gate, which iOS 27 normally passes) through
+  # rotations with the keyboard up while tapping and holding the
   # keyboard bar's keys: the regression test for the TestFlight build 8
   # rotation crash. Runs in the default scheme (and so in CI).
   UnkernelUITests:
