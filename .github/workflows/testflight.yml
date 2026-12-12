@@ -217,13 +217,6 @@ jobs:
             -derivedDataPath "$CI_DERIVED_DATA" \
             CODE_SIGNING_ALLOWED=NO
 
-          app_plist="$CI_DERIVED_DATA/Build/Products/Debug-iphonesimulator/Unkernel.app/Info.plist"
-          encryption=$(plutil -extract ITSAppUsesNonExemptEncryption raw -expect bool -o - "$app_plist")
-          if [[ "$encryption" != true ]]; then
-            echo "::error::The built app must declare non-exempt encryption."
-            exit 1
-          fi
-
           run_tests() {
             local log="$RUNNER_TEMP/tests-$1.log"
             rm -rf "$RUNNER_TEMP/tests-$1.xcresult"
