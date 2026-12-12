@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unkernel Privacy Policy</title>
+<meta name="description" content="What Unkernel for iPhone and iPad collects, why, and how to turn it off.">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<img src="/icon.png" alt="" width="36" height="36">
+<a class="brand" href="/">Unkernel</a>
+<nav><a href="/privacy">Privacy</a><a href="/support">Support</a></nav>
+</header>
+<main>
+<h1>Privacy Policy</h1>
+<p><em>Last updated: December 10, 2026</em></p>
+<p>Unkernel (&ldquo;the app&rdquo;) is an iPhone and iPad app that runs a Linux virtual machine on your device. It is published by <strong>Patrick Shuff</strong> (&ldquo;we&rdquo;, &ldquo;us&rdquo;).</p>
+
+<h2>The short version</h2>
+<ul>
+<li>Unkernel needs no account and has no servers of ours that hold your data.</li>
+<li>Everything you type and every file you create in the Linux machine stays on your device.</li>
+<li>The app can send <strong>anonymous usage events</strong> and <strong>crash and diagnostic reports</strong>. Neither is linked to your identity and neither is used to track you. You can turn both off in Settings.</li>
+<li>We don't sell your data, show ads, or track you across other apps and websites.</li>
+</ul>
+
+<h2>What stays on your device</h2>
+<p>The Linux machine's files, your terminal history and the app's settings are stored in the app's private storage on your device. We don't receive them. Deleting the app removes them, and Settings &rsaquo; Erase Saved Data erases a machine's disk without deleting the app. Whether iCloud backs up the app's data is controlled by your iOS settings.</p>
+
+<h2>Network access from the Linux machine</h2>
+<p>When <strong>Network</strong> is on in Settings, programs you run in the machine (such as <code>ssh</code>, <code>curl</code>, <code>git</code> and <code>apt</code>) connect through your device's own internet connection, Wi-Fi, cellular or local network. These connections go directly from your device to the servers you or those programs contact, for example Debian's package mirrors. We don't relay, proxy, record or see this traffic, and those servers have their own privacy practices. Turn Network off in Settings to keep the machine fully offline. If a program connects to a device on your local network, iOS asks for your permission first.</p>
+
+<h2>Anonymous usage events</h2>
+<p>To learn whether the app starts and stays running on different kinds of devices, the app sends a small number of anonymous events to PostHog (PostHog, Inc., United States cloud). The events are:</p>
+<ul>
+<li>the app was launched;</li>
+<li>the virtual machine started booting, finished booting, or stopped, and the kind of stop (you stopped it, the guest exited, an unexpected stop, or iOS ended the web process for memory reasons);</li>
+<li>the memory size was lowered automatically, and the result of the &ldquo;Measure memory limit&rdquo; test.</li>
+</ul>
+<p>Each event carries only: the app version and build, the major iOS version, whether the device is an iPhone or an iPad, the device's memory rounded to whole gigabytes, and technical settings of the machine such as its memory size, whether the JIT is on, the distribution (Debian or Alpine), boot time and how long it ran. The app creates a random ID at each launch, never saves it, and doesn't use any advertising or device identifier, so events from different launches can't be linked to each other or to you. Events never include your IP address (the app tells PostHog not to store it and to skip location lookup), your name, anything you type, terminal output, files, URLs, or the device's name or exact model.</p>
+<p><strong>Turn it off:</strong> Settings &rsaquo; Privacy &rsaquo; <strong>Share anonymous usage events</strong>. When it's off, pending events are dropped and nothing more is sent.</p>
+
+<h2>Crash and diagnostic reports</h2>
+<p>If the app crashes or iOS ends it, the app can send a report to our error-reporting service, Sentry (Functional Software, Inc., United States). A report contains technical data: the stack trace, app version and build, the device's hardware model identifier (for example &ldquo;iPad13,4&rdquo;), iOS version, memory statistics, your memory and distribution settings, and a short fixed list of app states (such as &ldquo;background&rdquo; or &ldquo;memory warning&rdquo;). It doesn't contain your terminal contents, keystrokes, files or the device's name. The app doesn't set a user, name, email or account on reports, turns off session tracking, screenshots, session replay and performance monitoring, and doesn't add your IP address to reports. We don't use or look at the network address a report arrives from.</p>
+<p><strong>Turn it off:</strong> Settings &rsaquo; Privacy &rsaquo; <strong>Share Crash Reports</strong> (takes effect the next time the app starts).</p>
+
+<h2>Bug reports you choose to send</h2>
+<p>If you shake your device, the app opens a Report a Bug form. A report is sent only when you write a description and tap <strong>Send</strong>. It includes your message, the same technical data as a crash report, and, only if you select <strong>Include Screenshot</strong>, a screenshot of the app. <strong>A screenshot can show whatever is on your terminal screen, so leave it out if it shows anything private.</strong> Cancelling discards the draft. There is no email or name field, so we can't reply unless you contact us separately.</p>
+
+<h2>How we use and keep this data</h2>
+<p>We use it only to find and fix problems and to understand how the app runs on different devices. We don't sell or share it for advertising, and we don't combine it with other data to identify you. PostHog and Sentry process it on our behalf. We keep it only as long as it's useful for those purposes.</p>
+
+<h2>What we don't collect</h2>
+<p>We don't collect your name, email address, contacts, location, photos, health data or browsing history, and we don't use advertising identifiers or tracking. The app doesn't contain any third-party advertising code.</p>
+
+<h2>Children</h2>
+<p>Unkernel is a developer tool and isn't directed at children under 13. It doesn't knowingly collect personal information from anyone.</p>
+
+<h2>Open source</h2>
+<p>Unkernel is open source, so you can check what it does: <a href="https://github.com/jarobelabs/unkernel-ios">github.com/jarobelabs/unkernel-ios</a> (GPL-2.0-or-later). The analytics and crash reporting code is in <code>App/Sources/Telemetry</code>, and <code>docs/TELEMETRY.md</code> describes it in detail.</p>
+
+<h2>Changes</h2>
+<p>If we change this policy we'll update the date above and publish the new version at this address. Material changes will be mentioned in the app's release notes.</p>
+
+<h2>Contact</h2>
+<p>Questions or requests: <a href="mailto:shuff@jarobe.dev?subject=Unkernel%20privacy">shuff@jarobe.dev</a>, or see the <a href="/support">support page</a>.</p>
+</main>
+<footer>
+<p>&copy; 2026 Patrick Shuff. Unkernel for iPhone and iPad is free software under the GNU GPL, version 2 or later. Debian is a registered trademark of Software in the Public Interest, Inc. Apple, iPhone and iPad are trademarks of Apple Inc.</p>
+<p><a href="/privacy">Privacy Policy</a> &middot; <a href="/support">Support</a> &middot; <a href="https://github.com/jarobelabs/unkernel-ios">Source code</a></p>
+</footer>
+</body>
+</html>

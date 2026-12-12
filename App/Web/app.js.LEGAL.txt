@@ -3,6 +3,7 @@ Bundled license information:
 @xterm/xterm/lib/xterm.mjs:
 @xterm/addon-fit/lib/addon-fit.mjs:
 @xterm/addon-serialize/lib/addon-serialize.mjs:
+@xterm/addon-web-links/lib/addon-web-links.mjs:
   /**
    * Copyright (c) 2014-2024 The xterm.js authors. All rights reserved.
    * @license MIT

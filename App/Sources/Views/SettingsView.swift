@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 struct SettingsView: View {
@@ -18,24 +20,16 @@ struct SettingsView: View {
                     .onChange(of: settings.fontSize) { _, _ in vm.applyFontSize() }
                 }
 
-                Section {
-                    Picker("Linux Distribution", selection: $settings.distro) {
-                        ForEach(Distro.allCases) { distro in
-                            Text(distro == .default ? "\(distro.displayName) (default)" : distro.displayName)
-                                .tag(distro)
-                        }
+                Section("Distribution") {
+                    if let machine = vm.machines.active {
+                        LabeledContent(machine.name, value: machine.distro.displayName)
                     }
-                    .accessibilityIdentifier("distro-picker")
-                    if let running = vm.bootDistro {
-                        LabeledContent("Running", value: vm.bootImage.map { "\(running.displayName) · \($0)" } ?? running.displayName)
+                    if let image = vm.bootImage {
+                        LabeledContent("Running Image", value: image)
                     }
                     if let note = vm.distroNote {
                         Text(note).font(.footnote).foregroundStyle(.orange)
                     }
-                } header: {
-                    Text("Distribution")
-                } footer: {
-                    Text("Applies at the next restart. Each distribution keeps its own changes on the persistent disk (/data/distros/<name>/), so switching back finds them again.")
                 }
 
                 Section {
@@ -58,18 +52,24 @@ struct SettingsView: View {
                     Picker("Memory", selection: memoryChoice) {
                         Text("Auto (recommended: \(String(vm.recommendedMemoryMiB)) MiB)").tag(0)
                         ForEach(MemoryPolicy.options, id: \.self) { mib in
-                            Text("\(String(mib)) MiB").tag(mib)
+                            Text(memoryOptionLabel(mib)).tag(mib)
                         }
                     }
                     .accessibilityIdentifier("memory-picker")
                     LabeledContent("Next Boot", value: "\(String(vm.nextBootMemoryMiB)) MiB")
-                    if settings.memoryStepDown > 0 {
+                    if settings.recoveryMiB != nil || vm.recoveryJITDisabled {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Lowered \(settings.memoryStepDown) step\(settings.memoryStepDown == 1 ? "" : "s") after iOS stopped the machine for memory.")
+                            Text(settings.recoveryMiB != nil
+                                 ? "Limited to \(settings.recoveryMiB!) MiB after a stop."
+                                 : "JIT was turned off after an unexpected stop; guest RAM was not lowered.")
                                 .font(.footnote)
                                 .foregroundStyle(.orange)
-                            Button("Use the Chosen Size Again") { vm.resetMemoryStepDown() }
+                            Button("Use the Chosen Size Again") { vm.resetMemoryRecovery() }
                                 .font(.footnote)
+                            if let good = vm.currentLastGoodMiB {
+                                Text("Last worked on this device: \(good) MiB")
+                                    .font(.footnote)
+                            }
                         }
                     }
                     if let note = vm.recoveryNote {
@@ -85,7 +85,11 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Kernel", value: "unkernel \(info.unkernel)")
                     Toggle("Keep Changes in /data", isOn: $settings.persistData)
+                    if let note = vm.dataDiskNote {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
                     Button("Erase Saved Data…", role: .destructive) { confirmErase = true }
+                        .disabled(vm.machines.active == nil || vm.transitioning)
                 } header: {
                     Text("Machine")
                 } footer: {
@@ -106,19 +110,80 @@ struct SettingsView: View {
                     }
                     LabeledContent("Device Memory", value: VMController.gib(vm.physicalMemory))
                     LabeledContent("Guest RAM", value: memoryLine)
-                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills)")
+                    LabeledContent("Memory Warnings / Stops", value: "\(vm.memoryWarnings) / \(vm.processKills) (\(vm.bootKills) during boot)")
+                    if let last = vm.lastKillDescription {
+                        LabeledContent("Last Stop", value: last)
+                    }
+                    LabeledContent("JIT", value: vm.bootJIT ? "On" : "Off (saves memory)")
+                    LabeledContent("Boot Phase", value: vm.bootPhase.rawValue)
+                    LabeledContent("Guest Ready", value: vm.guestReady ? "Yes" : "No")
+                    LabeledContent("Estimated Footprint", value: peakLine(vm.bootEstimatedPeak))
+                    LabeledContent("Guest Touched", value: peakLine(vm.bootTouchedPeak))
+                    LabeledContent("All-time Estimated Peak", value: peakLine(settings.allTimeEstimatedPeak))
+                    LabeledContent("All-time Guest Touched", value: peakLine(settings.allTimeTouchedPeak))
+                    Text("Estimate = 120 MB baseline + guest touched high-water + 2 × JIT module bytes.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let good = vm.currentLastGoodMiB { LabeledContent("Last Good", value: "\(good) MiB") }
+                    if let bad = vm.currentLastBadMiB { LabeledContent("Last Bad (memory)", value: "\(bad) MiB") }
+                    ForEach(settings.terminationRecords.suffix(5).reversed()) { record in
+                        LabeledContent(record.date.formatted(date: .abbreviated, time: .shortened),
+                                       value: "\(record.classification.rawValue), \(record.phase.rawValue), \(record.memoryMiB) MiB")
+                            .font(.footnote)
+                    }
+                    if let interrupted = settings.probeProgress.interruptedResult {
+                        Text("Probe reached \(interrupted.reachedMiB) MiB touched during the \(interrupted.pass.rawValue) pass before iOS stopped it.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    ForEach(settings.probeProgress.results, id: \.pass) { result in
+                        LabeledContent("Probe \(result.pass.rawValue.capitalized)",
+                                       value: result.survived ? "Survived \(result.reachedMiB) MiB" : "Reached \(result.reachedMiB) MiB before stop")
+                    }
+                    if let reached = settings.probeProgress.results.map(\.reachedMiB).filter({ $0 > 0 }).min() {
+                        LabeledContent("Probe Recommendation",
+                                       value: "\(MemoryPolicy.probeRecommendation(reachedMiB: reached)) MiB or less")
+                    }
+                    Button("Measure memory limit…") { vm.measureMemoryLimit() }
+                        .disabled(vm.transitioning || settings.probeProgress.running)
                     LabeledContent("Page Loads", value: "\(vm.pageLoads)")
                     NavigationLink("Log") { LogView() }
                 }
 
+                Section {
+                    Toggle("Share Crash Reports", isOn: $settings.shareCrashReports)
+                        .accessibilityIdentifier("crash-reports-toggle")
+                        .disabled(!Telemetry.isEnabled)
+                    Toggle("Share anonymous usage events", isOn: $settings.shareUsageEvents)
+                        .accessibilityIdentifier("usage-events-toggle")
+                    Link(destination: URL(string: "https://unkernel.jarobe.dev/privacy")!) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("Usage events contain no identifiers, no IP address, and no terminal content. Crash reports apply at the next launch; shake to write a bug report and choose whether to send it.")
+                }
+
                 Section("About") {
                     NavigationLink("Acknowledgements") { AcknowledgementsView(info: info) }
-                    Link(destination: URL(string: "https://unkernel.dev")!) {
-                        Label("unkernel.dev", systemImage: "safari")
+                    Link(destination: AppLinks.privacyPolicy) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
                     }
+                    .accessibilityIdentifier("about-privacy")
+                    Link(destination: AppLinks.support) {
+                        Label("Support", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("about-support")
+                    Link(destination: AppLinks.appSource) {
+                        Label("App Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    .accessibilityIdentifier("about-app-source")
                     Link(destination: URL(string: info.unkernelSource)!) {
                         Label("Kernel Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
+                    Link(destination: AppLinks.unkernelProject) {
+                        Label("unkernel project", systemImage: "safari")
+                    }
+                    .accessibilityIdentifier("about-unkernel-project")
                     LabeledContent("Version", value: appVersion)
                 }
             }
@@ -174,6 +239,18 @@ struct SettingsView: View {
         let requested = vm.bootMemoryMiB.map { "\($0) MiB requested" } ?? "not booted"
         let allocated = vm.allocatedMemoryMiB.map { ", \($0) MiB allocated" } ?? ""
         return requested + allocated
+    }
+
+    private func memoryOptionLabel(_ mib: Int) -> String {
+        let stoppedAt = [vm.currentLastBadMiB, settings.probeProgress.failedBoundaryMiB].compactMap { $0 }.min()
+        if let stoppedAt, mib > stoppedAt { return "\(mib) MiB — stopped before on this device" }
+        if mib >= 1536 { return "\(mib) MiB — may be stopped by iOS" }
+        return "\(mib) MiB"
+    }
+
+    private func peakLine(_ peak: MemoryPeak?) -> String {
+        guard let peak else { return "Not measured" }
+        return "\(VMController.mb(peak.bytes)) MB at \(peak.memoryMiB) MiB"
     }
 
     static func bytes(_ n: Int) -> String {

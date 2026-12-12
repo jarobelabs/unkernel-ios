@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only: show App Store Connect users, beta testers and groups for diagnosing internal-tester assignment."""
 import argparse, json, os, sys
 from pathlib import Path

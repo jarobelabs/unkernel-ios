@@ -1,68 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 
-/// How much guest RAM to give the virtual machine. The guest's RAM is one
-/// WebAssembly.Memory of exactly that size, inside WebKit's web content
-/// process; Linux fills free RAM with page cache, so over time the process's
-/// footprint approaches baseline (~250 MB: compiled kernel, page, image
-/// cache) + the whole guest RAM. Measured with the real kernel in Node 24:
-/// see README, "Memory". iOS kills (jetsams) the web content process when its
-/// footprint passes a limit that depends on the device, far below physical
-/// RAM, and lower on iPad (Stage Manager, multitasking) relative to RAM.
-///
-/// The SDK's own guess (autoMemoryMiB) is never used: WKWebView has no
-/// navigator.deviceMemory, and an iPad WKWebView reports a Mac user agent, so
-/// the guess can be 2048 MiB on an iPad.
+/// Guest-memory sizing. The fixed WebAssembly.Memory is demand committed, so
+/// the useful proxy for WebContent footprint is the guest's touched high-water,
+/// not the configured maximum by itself.
 enum MemoryPolicy {
-    enum Idiom: Sendable { case phone, pad }
+    enum Idiom: String, Codable, Sendable { case phone, pad }
 
-    /// The choices offered in Settings (and the step-down ladder).
     static let options = [256, 384, 512, 768, 1024, 1536, 2048]
-    /// The automatic tiers, smallest first.
-    static let tiers = [256, 384, 512, 768, 1024]
-    /// Debian's floor: it boots and runs a shell at 256, but apt's indexes and
-    /// installs need headroom (unkernel.dev boots it at 512 on phones).
-    static let debianFloor = 384
-    /// Alpine is small; more than this only feeds the page cache.
-    static let alpineCap = 512
+    static let floor = 256
+    static let alpineCap = 1024
+    static let baselineBytes = 120 * 1_048_576
+    static let jitFootprintFactor = 2.0
 
-    /// The automatic size for this device and distro.
-    static func recommendedMiB(physicalMemory: UInt64, idiom: Idiom, distro: Distro) -> Int {
+    /// Automatic size before device history is applied.
+    static func tierMiB(physicalMemory: UInt64, idiom: Idiom) -> Int {
         let gib = Double(physicalMemory) / Double(1 << 30)
-        var index: Int
-        switch gib {
-        case ..<3.5: index = 0 // <= 3 GB
-        case ..<4.5: index = 1 // 4 GB
-        case ..<6.5: index = 2 // 6 GB
-        case ..<8.5: index = 3 // 8 GB
-        default: index = 4 // more
+        switch idiom {
+        case .phone:
+            switch gib {
+            case ..<3.5: return 256
+            case ..<4.5: return 384
+            case ..<6.5: return 512
+            case ..<8.5: return 768
+            default: return 1024
+            }
+        case .pad:
+            switch gib {
+            case ..<5.0: return 512       // 4 GB or less
+            case ..<7.0: return 768       // about 6 GB
+            default: return 1024          // 8 GB or more
+            }
         }
-        if idiom == .pad { index = max(0, index - 1) }
-        var mib = tiers[index]
-        switch distro {
-        case .alpine: mib = min(mib, alpineCap)
-        case .debian: mib = max(mib, debianFloor)
-        }
-        return mib
     }
 
-    /// What to boot with: the user's choice (nil = automatic) stepped down
-    /// `stepDown` places on the options ladder after repeated memory kills.
-    static func effectiveMiB(recommended: Int, userChoice: Int?, stepDown: Int) -> Int {
+    static func recommendedMiB(
+        physicalMemory: UInt64,
+        idiom: Idiom,
+        distro: Distro,
+        lastGoodMiB: Int? = nil,
+        lastBadMiB: Int? = nil
+    ) -> Int {
+        var mib = tierMiB(physicalMemory: physicalMemory, idiom: idiom)
+        if distro == .alpine { mib = min(mib, alpineCap) }
+        // A good result is only a temporary cap while current-build bad
+        // evidence exists at or below this device's normal tier. Merely using
+        // a small manual size must not pin Auto there forever.
+        if let lastGoodMiB, let lastBadMiB, lastBadMiB <= mib {
+            mib = min(mib, lastGoodMiB)
+        }
+        return max(mib, floor)
+    }
+
+    /// JIT is on by default. A recovery decision may override it for the next
+    /// boot; sizing policy does not silently disable it at 256 MiB.
+    static func jitEnabled(idiom: Idiom, memoryMiB: Int) -> Bool { true }
+
+    static func effectiveMiB(recommended: Int, userChoice: Int?, recoveryMiB: Int?) -> Int {
         let base = userChoice ?? recommended
-        guard stepDown > 0 else { return base }
-        let ladder = options.filter { $0 < base }
-        guard !ladder.isEmpty else { return options[0] }
-        return ladder[max(0, ladder.count - stepDown)]
+        return max(floor, min(base, recoveryMiB ?? base))
     }
 
-    /// Smaller sizes the SDK tries, in order, if allocating `mib` fails.
     static func fallbacks(below mib: Int) -> [Int] {
         options.filter { $0 < mib }.reversed()
     }
 
-    /// Compressed swap in guest RAM (SDK `zram: true`, half the memory as a
-    /// zram device). It cannot raise the host footprint (the
-    /// WebAssembly.Memory is fixed), costs nothing until the guest swaps, and
-    /// turns guest out-of-memory kills (apt, compilers) into slower progress.
     static func zram(for distro: Distro) -> Bool { true }
+
+    /// Conservative public-API estimate used only to classify a termination.
+    /// WebKit does not expose the real WebContent ceiling.
+    static func ceilingEstimateBytes(physicalMemory: UInt64, idiom: Idiom) -> Int64 {
+        let gib = Double(physicalMemory) / Double(1 << 30)
+        if idiom == .pad && gib >= 7 { return 4 * 1_073_741_824 }
+        return Int64(gib >= 5 ? 2_048 : 1_536) * 1_048_576
+    }
+
+    static func estimatedFootprintBytes(touchedBytes: Int64, jitBytes: Int64) -> Int64 {
+        Int64(baselineBytes) + max(0, touchedBytes) + Int64(Double(max(0, jitBytes)) * jitFootprintFactor)
+    }
+
+    static func halvedSize(below mib: Int) -> Int {
+        let target = max(floor, mib / 2)
+        return options.last(where: { $0 <= target }) ?? floor
+    }
+
+    static func probeRecommendation(reachedMiB: Int) -> Int {
+        let target = Int(Double(max(0, reachedMiB)) * 0.8)
+        return options.last(where: { $0 <= target }) ?? floor
+    }
 }

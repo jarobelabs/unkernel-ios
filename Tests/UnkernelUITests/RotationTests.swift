@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import XCTest
 
 /// Regression test for the TestFlight build 8 crash (iOS 27.3, "Turned

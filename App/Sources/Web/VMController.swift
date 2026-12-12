@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 import Observation
+import SafariServices
 import UIKit
 import WebKit
 import os
@@ -19,19 +22,30 @@ final class VMController: NSObject {
         case unsupported(problems: [String])
         case failed(message: String)
         case halted(message: String)
-        /// iOS killed the web content process (out of memory) twice in a row; waiting for the user.
+        /// The web content process stopped repeatedly; waiting for the user.
         case memoryStopped(message: String)
     }
 
     private(set) var phase: Phase = .starting
     private(set) var ctrlActive = false
+    /// Touch selection mode in the page (bar's Select toggle, or after a long press).
+    private(set) var selectMode = false
+    /// Whether the terminal has a selection.
+    private(set) var hasSelection = false
+    /// A short confirmation for ContentView's toast ("Copied selection").
+    private(set) var notice: Notice?
+
+    struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+    }
     /// What the page found about its environment (secure context, JSPI, ...), for Settings › Diagnostics.
     private(set) var environment: [(key: String, value: String)] = []
     private(set) var bootMilliseconds: Int?
     private(set) var memoryMiB: Int?
     private(set) var dataDiskNote: String?
     private(set) var logLines: [String] = []
-    /// The distro this boot uses, and why if it is not the one chosen in Settings.
+    /// The distro this boot uses, or a message if its image is unavailable.
     private(set) var bootDistro: Distro?
     private(set) var distroNote: String?
     /// The running image's id (e.g. debian-13.7-…), from build-info.json.
@@ -55,14 +69,37 @@ final class VMController: NSObject {
     private(set) var pageLoads = 0
     /// A notice shown in the terminal and Settings after an automatic restart.
     private(set) var recoveryNote: String?
+    /// Kills that happened before the machine reported running, this launch.
+    private(set) var bootKills = 0
+    /// "During boot at 384 MiB, 9:41 PM" for Diagnostics.
+    private(set) var lastKillDescription: String?
+    /// Whether this boot runs kwemu's JIT (MemoryPolicy.jitEnabled).
+    private(set) var bootJIT = true
+    /// Real boot progress: `running` is only kernel entry; readiness is a later signal.
+    private(set) var bootPhase: GuestBootPhase = .compile
+    private(set) var guestReady = false
+    private(set) var lastHeartbeat: MemoryHeartbeat?
+    private(set) var bootEstimatedPeak: MemoryPeak?
+    private(set) var bootTouchedPeak: MemoryPeak?
+    private(set) var probeRequested = false
 
     @ObservationIgnored private var recovery = RecoveryPolicy()
+    @ObservationIgnored private var kernelStartedAt: Date?
+    @ObservationIgnored private var guestReadyAt: Date?
+    @ObservationIgnored private var lastMemoryWarningAt: Date?
+    @ObservationIgnored private var appState = "active"
+    @ObservationIgnored private var appStateChangedAt = Date()
     /// The last terminal snapshot from the page (xterm serialize format), kept to restore after a kill.
     @ObservationIgnored private var lastScreen: String?
     /// Set when the next load should restore `lastScreen` under this note.
     @ObservationIgnored private var restoreNote: String?
-    /// Waiting for about:blank to finish before loading the page (Restart releases the old page first).
-    @ObservationIgnored private var loadAfterBlank = false
+    private(set) var transitioning = false
+    var operationError: String?
+    @ObservationIgnored private var retiringNavigation: WKNavigation?
+    @ObservationIgnored private var retirement: CheckedContinuation<Void, any Error>?
+    @ObservationIgnored private var pageTerminated = false
+    @ObservationIgnored private var userActivityMarkedGood = false
+    @ObservationIgnored private var latestProbeResult: MemoryProbeResult?
 
     /// The guest's sockets (web/src/nativenet.ts ⇄ NativeNetwork).
     let network = NativeNetwork()
@@ -70,6 +107,8 @@ final class VMController: NSObject {
     @ObservationIgnored private(set) var hostView: TerminalHostView!
 
     @ObservationIgnored let settings: AppSettings
+    /// The machines; the active one is the one this controller boots.
+    @ObservationIgnored let machines: MachineStore
     @ObservationIgnored private(set) var webView: TerminalWebView!
     @ObservationIgnored private let log = Logger(subsystem: "dev.jarobe.unkernel", category: "vm")
     @ObservationIgnored private var schemeHandler: AppSchemeHandler!
@@ -79,32 +118,16 @@ final class VMController: NSObject {
 
     static let messageHandlerName = "uk"
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, machines: MachineStore) {
         self.settings = settings
+        self.machines = machines
         super.init()
         schemeHandler = AppSchemeHandler(root: AppSchemeHandler.bundledWebRoot)
 
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(schemeHandler, forURLScheme: AppSchemeHandler.scheme)
-        // Persistent store: the data disk (/data) lives in the page's IndexedDB.
-        config.websiteDataStore = .default()
-        config.suppressesIncrementalRendering = false
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.userContentController.add(WeakMessageHandler(self), name: Self.messageHandlerName)
-
-        let webView = TerminalWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        #if DEBUG
-        webView.isInspectable = true
-        #endif
-        webView.onShortcut = { [weak self] shortcut in self?.handle(shortcut) }
-        self.webView = webView
-
-        let host = TerminalHostView(webView: webView)
+        let host = TerminalHostView()
         host.bar.onKey = { [weak self] key in self?.send(key) }
-        host.bar.onPaste = { [weak self] in self?.paste() }
+        host.bar.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        host.bar.onSelectToggle = { [weak self] in self?.setSelectMode(!(self?.selectMode ?? false)) }
         host.bar.onHideKeyboard = { [weak self] in self?.hideKeyboard() }
         host.onSettledResize = { [weak self] in self?.refitPage() }
         #if DEBUG
@@ -119,9 +142,35 @@ final class VMController: NSObject {
             self?.callPageInOrder("window.UKNet?.resolved(req, addresses, code)", ["req": req, "addresses": addresses, "code": code])
         }
 
-        recovery = RecoveryPolicy(stepDown: settings.memoryStepDown)
-        lastScreen = Self.loadSavedScreen()
+        settings.pruneMemoryHistory(appBuild: Self.appBuild, osMajor: Self.osMajor)
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    private func attachPage(for machine: Machine) {
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: AppSchemeHandler.scheme)
+        // Persistent store: the data disk (/data) lives in the page's IndexedDB.
+        config.websiteDataStore = machine.usesLegacyDataStore ? .default() : WKWebsiteDataStore(forIdentifier: machine.id)
+        config.suppressesIncrementalRendering = false
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.userContentController.add(WeakMessageHandler(self), name: Self.messageHandlerName)
+
+        let webView = TerminalWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        #if DEBUG
+        webView.isInspectable = true
+        #endif
+        webView.onShortcut = { [weak self] shortcut in self?.handle(shortcut) }
+        webView.onPasteText = { [weak self] text in self?.pasteText(text) }
+        webView.onCopy = { [weak self] in self?.copySelectionWithNotice() }
+        webView.onSelectAll = { [weak self] in self?.selectAll() }
+        self.webView = webView
+        pageTerminated = false
+        hostView.bar.pasteTarget = webView.pasteReceiver
+        hostView.setWebView(webView)
+
     }
 
     // MARK: - Memory
@@ -131,44 +180,100 @@ final class VMController: NSObject {
 
     var idiom: MemoryPolicy.Idiom { UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone }
 
-    /// The automatic guest RAM for this device and the chosen distro.
+    /// The automatic guest RAM for this device and the active machine's distro.
     var recommendedMemoryMiB: Int {
-        MemoryPolicy.recommendedMiB(physicalMemory: physicalMemory, idiom: idiom, distro: bootDistro ?? settings.distro)
+        let distro = machines.active?.distro ?? .default
+        let key = memoryHistoryKey(distro: distro, jitEnabled: true)
+        let history = settings.historyEntry(for: key, appBuild: Self.appBuild)
+        return MemoryPolicy.recommendedMiB(
+            physicalMemory: physicalMemory, idiom: idiom, distro: distro,
+            lastGoodMiB: history?.lastGoodMiB, lastBadMiB: history?.lastBad?.mib
+        )
     }
 
     /// What the next boot will use.
     var nextBootMemoryMiB: Int {
-        MemoryPolicy.effectiveMiB(recommended: recommendedMemoryMiB, userChoice: settings.memoryChoice, stepDown: settings.memoryStepDown)
+        MemoryPolicy.effectiveMiB(
+            recommended: recommendedMemoryMiB, userChoice: settings.memoryChoice,
+            recoveryMiB: settings.recoveryMiB
+        )
     }
 
-    /// Clears the temporary step-down after repeated memory kills.
-    func resetMemoryStepDown() {
+    /// Clears the temporary recovery ceiling after repeated memory kills.
+    func resetMemoryRecovery() {
         recovery.reset()
-        settings.memoryStepDown = 0
+        settings.recoveryMiB = nil
+        if let machine = machines.active {
+            settings.clearJITRecovery(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro)
+        }
     }
 
     @objc private func memoryWarning() {
         memoryWarnings += 1
+        lastMemoryWarningAt = Date()
         appendLog("[app] iOS memory warning #\(memoryWarnings) (guest RAM \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?"))")
         log.notice("memory warning")
         // Nothing drastic: make sure the data disk is flushed in case iOS escalates.
         flush()
     }
 
-    private static var savedScreenURL: URL? {
-        try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("terminal-snapshot.txt")
+    private func memoryHistoryKey(distro: Distro, jitEnabled: Bool) -> MemoryHistoryKey {
+        MemoryHistoryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro, jitEnabled: jitEnabled)
     }
 
-    private static func loadSavedScreen() -> String? {
-        guard let url = savedScreenURL, let data = try? Data(contentsOf: url), data.count <= 1 << 20 else { return nil }
-        return String(data: data, encoding: .utf8)
+    private var currentHistoryKey: MemoryHistoryKey? {
+        bootDistro.map { memoryHistoryKey(distro: $0, jitEnabled: bootJIT) }
     }
 
-    /// Writes the latest terminal snapshot to Application Support (on background).
-    func saveScreen() {
-        guard let screen = lastScreen, let url = Self.savedScreenURL else { return }
-        try? Data(screen.utf8).write(to: url, options: .atomic)
+    var currentLastGoodMiB: Int? {
+        currentHistoryKey.flatMap { settings.historyEntry(for: $0, appBuild: Self.appBuild)?.lastGoodMiB }
+    }
+
+    var currentLastBadMiB: Int? {
+        currentHistoryKey.flatMap { settings.historyEntry(for: $0, appBuild: Self.appBuild)?.lastBad?.mib }
+    }
+
+    var recoveryJITDisabled: Bool {
+        guard let distro = machines.active?.distro else { return false }
+        return settings.recoveryJITDisabledKeys.contains(settings.jitRecoveryKey(
+            deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro
+        ))
+    }
+
+    private static func savedScreenURL(for id: UUID) throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("terminal-snapshot-\(id.uuidString.lowercased()).txt")
+    }
+
+    private func restoreScreen(for machine: Machine?) {
+        lastScreen = nil
+        restoreNote = nil
+        guard let machine else { return }
+        do {
+            let url = try Self.savedScreenURL(for: machine.id)
+            if machine.usesLegacyDataStore {
+                let legacy = url.deletingLastPathComponent().appendingPathComponent("terminal-snapshot.txt")
+                if FileManager.default.fileExists(atPath: legacy.path), !FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.moveItem(at: legacy, to: url)
+                }
+            }
+            let data = try Data(contentsOf: url)
+            if data.count <= 1 << 20 { lastScreen = String(data: data, encoding: .utf8) }
+            if lastScreen != nil { restoreNote = "— \(machine.name) started \(Self.timeStamp()) —" }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return
+        } catch {
+            operationError = "Could not restore the terminal. \(error.localizedDescription)"
+        }
+    }
+
+    private func saveScreen(for id: UUID) {
+        guard let screen = lastScreen else { return }
+        do {
+            try Data(screen.utf8).write(to: Self.savedScreenURL(for: id), options: .atomic)
+        } catch {
+            operationError = "Could not save the terminal. \(error.localizedDescription)"
+        }
     }
 
     #if DEBUG
@@ -193,66 +298,229 @@ final class VMController: NSObject {
     func startIfNeeded() {
         guard !started else { return }
         started = true
-        load()
-    }
-
-    /// Restarts the machine: flushes the data disk and stops the kernel, then
-    /// replaces the page with about:blank before loading a fresh one, so the
-    /// old guest RAM is released before the new kernel allocates its own
-    /// (never two machines in one process).
-    func reboot() {
-        Task {
-            await runPage("await window.UK?.shutdown?.()")
-            loadReleasingOldPage()
+        if machines.pendingDeletions.isEmpty {
+            restoreScreen(for: machines.active)
+            load()
+        } else {
+            transition { try await self.finishPendingDeletions() }
         }
     }
 
-    private func loadReleasingOldPage() {
-        network.reset()
-        phase = .starting
-        loadAfterBlank = true
-        webView.loadHTMLString("<!doctype html><title>restarting</title>", baseURL: nil)
+    func reboot() {
+        guard machines.active != nil else { return }
+        recordUserStopIfActive()
+        cancelProbe()
+        bootKills = 0
+        recovery.resetBootKills()
+        transition {}
     }
 
-    /// Forgets the persistent data disk (the guest's saved changes) and reboots.
-    func eraseDataDisk() {
-        Task {
-            webView.loadHTMLString("", baseURL: nil)
-            let types: Set<String> = [WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeFileSystem, WKWebsiteDataTypeLocalStorage]
-            await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast)
-            appendLog("[app] erased the data disk")
+    func measureMemoryLimit() {
+        guard !transitioning, machines.active != nil else { return }
+        probeRequested = true
+        settings.beginProbe()
+        transition {}
+    }
+
+    func updateAppState(_ state: String) {
+        guard state != appState else { return }
+        appState = ["active", "inactive", "background"].contains(state) ? state : "other"
+        appStateChangedAt = Date()
+    }
+
+    func switchTo(_ id: UUID) {
+        guard id != machines.activeID else { return }
+        recordUserStopIfActive()
+        cancelProbe()
+        transition { try self.machines.setActive(id: id) }
+    }
+
+    func createMachine(name: String, distro: Distro) throws {
+        guard !transitioning else { return }
+        let wasEmpty = machines.active == nil
+        try machines.create(name: name, distro: distro)
+        if wasEmpty {
+            started = true
             load()
         }
     }
 
-    /// Flushes the data disk; call when the app leaves the foreground.
-    func flush() {
-        guard phase == .running else { return }
-        Task { await runPage("return await window.UK?.sync?.()") }
+    func deleteMachine(_ id: UUID) {
+        recordUserStopIfActive()
+        cancelProbe()
+        transition {
+            try self.machines.delete(id: id)
+            try await self.finishPendingDeletions()
+        }
     }
 
-    /// Leaving the foreground: flush the disk and keep the terminal's contents.
+    func eraseDataDisk() {
+        guard let machine = machines.active else { return }
+        transition { try await self.clearStorage(for: machine) }
+    }
+
+    /// A deleted machine remains queued until disk and snapshot cleanup succeed.
+    private func finishPendingDeletions() async throws {
+        for machine in machines.pendingDeletions {
+            try await clearStorage(for: machine)
+            try machines.finishDeletion(id: machine.id)
+        }
+    }
+
+    private func clearStorage(for machine: Machine) async throws {
+        if machine.usesLegacyDataStore {
+            let store = WKWebsiteDataStore.default()
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        } else if await WKWebsiteDataStore.allDataStoreIdentifiers.contains(machine.id) {
+            try await WKWebsiteDataStore.remove(forIdentifier: machine.id)
+        }
+        let snapshot = try Self.savedScreenURL(for: machine.id)
+        try removeSnapshot(at: snapshot)
+        if machine.usesLegacyDataStore {
+            try removeSnapshot(at: snapshot.deletingLastPathComponent().appendingPathComponent("terminal-snapshot.txt"))
+        }
+    }
+
+    private func removeSnapshot(at url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        }
+    }
+
+    /// One operation owns shutdown, page retirement and the next boot.
+    private func transition(recovering: Bool = false, _ update: @escaping () async throws -> Void) {
+        guard !transitioning else { return }
+        transitioning = true
+        hostView.isUserInteractionEnabled = false
+        phase = .starting
+        let previous = machines.activeID
+        Task {
+            defer {
+                transitioning = false
+                hostView.isUserInteractionEnabled = true
+            }
+            do {
+                try await releasePage(saving: previous)
+            } catch {
+                phase = .failed(message: "Could not release the previous terminal. \(error.localizedDescription)")
+                return
+            }
+            do {
+                try await update()
+            } catch {
+                operationError = "Could not update the machine. \(error.localizedDescription)"
+            }
+            if !recovering {
+                restoreScreen(for: machines.active)
+                recoveryNote = nil
+                if previous != machines.activeID {
+                    recentReboots = []
+                    recovery = RecoveryPolicy()
+                }
+            }
+            load()
+        }
+    }
+
+    private func releasePage(saving id: UUID?) async throws {
+        guard let page = webView else { return }
+        if !pageTerminated {
+            let screen = await callPage("return window.UK?.snapshot?.() ?? null") as? String
+            if let screen, !screen.isEmpty { lastScreen = screen }
+            if await callPage("return await window.UK?.shutdown?.()") as? Bool == false {
+                operationError = "Could not flush saved data for \(machines.active?.name ?? "the outgoing machine")."
+            }
+        }
+        if let id { saveScreen(for: id) }
+        network.reset()
+        if !pageTerminated {
+            // Wait for this specific navigation before dropping the web view.
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                guard let navigation = page.loadHTMLString("<!doctype html><title>Restarting</title>", baseURL: nil) else {
+                    continuation.resume(throwing: URLError(.cannotLoadFromNetwork))
+                    return
+                }
+                retiringNavigation = navigation
+                retirement = continuation
+            }
+        }
+        page.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        page.navigationDelegate = nil
+        page.uiDelegate = nil
+        hostView.bar.pasteTarget = nil
+        hostView.setWebView(nil)
+        webView = nil
+    }
+
+    private func completeRetirement(_ error: (any Error)? = nil) {
+        let continuation = retirement
+        retirement = nil
+        retiringNavigation = nil
+        if let error { continuation?.resume(throwing: error) }
+        else { continuation?.resume() }
+    }
+
+    /// Flushes the data disk when the app leaves the foreground or receives a memory warning.
+    func flush() {
+        guard phase == .running, let page = webView else { return }
+        Task { [weak page] in
+            guard !transitioning, let page, page === webView else { return }
+            if await callPage("return await window.UK?.sync?.()") as? Bool == false, page === webView {
+                dataDiskNote = "Could not flush saved data."
+            }
+        }
+    }
+
     func enterBackground() {
         flush()
-        Task {
-            if let screen = await callPage("return window.UK?.snapshot?.() ?? null") as? String, !screen.isEmpty {
-                lastScreen = screen
-            }
-            saveScreen()
+        Task { await runPage("window.UK?.backgroundHeartbeat?.()") }
+        guard !transitioning, let id = machines.activeID, let page = webView else { return }
+        Task { [weak page] in
+            guard !transitioning, page != nil, page === webView else { return }
+            let screen = await callPage("return window.UK?.snapshot?.() ?? null") as? String
+            guard !transitioning, page != nil, page === webView else { return }
+            if let screen, !screen.isEmpty { lastScreen = screen }
+            saveScreen(for: id)
         }
     }
 
     private func load() {
-        loadAfterBlank = false
-        network.reset()
+        guard let machine = machines.active else { return }
+        bootDistro = nil
+        bootImage = nil
+        dataDiskNote = nil
+        distroNote = nil
+        let image = AppSchemeHandler.bundledWebRoot.appendingPathComponent(machine.distro.fileName)
+        guard Self.forceTerminal || FileManager.default.fileExists(atPath: image.path) else {
+            let message = "\(machine.name) uses \(machine.distro.displayName). The image \(machine.distro.fileName) is missing from this build."
+            distroNote = message
+            phase = .failed(message: message)
+            return
+        }
+        attachPage(for: machine)
+        bootDistro = machine.distro
         pageLoads += 1
         log.notice("page load #\(self.pageLoads)")
         phase = .starting
         ctrlActive = false
         hostView.bar.setControlActive(false)
+        updateSelectMode(false)
+        updateHasSelection(false)
+        webView.dismissEditMenu()
         bootMilliseconds = nil
         bootImage = nil
-        installConfigScript()
+        bootPhase = .compile
+        guestReady = false
+        kernelStartedAt = nil
+        guestReadyAt = nil
+        lastHeartbeat = nil
+        bootEstimatedPeak = nil
+        bootTouchedPeak = nil
+        userActivityMarkedGood = false
+        latestProbeResult = nil
+        installConfigScript(for: machine)
         webView.load(URLRequest(url: Self.startURL))
     }
 
@@ -266,21 +534,17 @@ final class VMController: NSObject {
     }
 
     /// window.UK_CONFIG, read by the page at load (web/src/main.ts).
-    private func installConfigScript() {
-        let root = AppSchemeHandler.bundledWebRoot
-        let resolved = Distro.resolve(preferred: settings.distro) {
-            FileManager.default.fileExists(atPath: root.appendingPathComponent($0.fileName).path)
-        }
-        bootDistro = resolved?.distro
-        distroNote = resolved.map { $0.fellBack ? "\(settings.distro.displayName) is not in this build (\(settings.distro.fileName) missing; run Scripts/fetch-distros.sh); booting \($0.distro.displayName)." : nil } ?? "No distro image in the app bundle."
-        if let note = distroNote { appendLog("[app] \(note)") }
+    private func installConfigScript(for machine: Machine) {
         bootNetwork = settings.networkEnabled
         forcedTerminal = false
         let memory = nextBootMemoryMiB
         bootMemoryMiB = memory
+        let jitKey = settings.jitRecoveryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: machine.distro)
+        bootJIT = MemoryPolicy.jitEnabled(idiom: idiom, memoryMiB: memory)
+            && !settings.recoveryJITDisabledKeys.contains(jitKey)
         allocatedMemoryMiB = nil
         memoryFailures = []
-        appendLog("[app] boot: \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), step-down \(settings.memoryStepDown))")
+        appendLog("[app] boot \(machine.name): \(bootDistro?.rawValue ?? "?"), \(memory) MiB guest RAM (recommended \(recommendedMemoryMiB), device \(Self.gib(physicalMemory)), \(idiom == .pad ? "iPad" : "iPhone"), recovery ceiling \(settings.recoveryMiB.map(String.init) ?? "none"), JIT \(bootJIT ? "on" : "off"))")
         var restore: String?
         var note: String?
         if let pending = restoreNote {
@@ -299,19 +563,28 @@ final class VMController: NSObject {
             "persist": settings.persistData,
             "memoryMiB": memory,
             "memoryFallbackMiB": MemoryPolicy.fallbacks(below: memory),
-            "zram": MemoryPolicy.zram(for: resolved?.distro ?? .alpine),
+            "zram": MemoryPolicy.zram(for: machine.distro),
+            "jit": bootJIT,
             "restoreScreen": restore ?? NSNull(),
             "restoreNote": note ?? NSNull(),
             "debugAllocMiB": debugAlloc,
             "debugCompileKernel": debugCompile,
-            "distro": (resolved?.distro ?? .alpine).rawValue,
+            "distro": machine.distro.rawValue,
             "network": settings.networkEnabled,
             "forceTerminal": Self.forceTerminal,
+            "memoryProbe": probeRequested,
+            "memoryProbePass": nextProbePass.rawValue,
         ]
         let json = (try? JSONSerialization.data(withJSONObject: config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: "window.UK_CONFIG = \(json);", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        if !probeRequested {
+            Analytics.send(.vmBootStarted, properties: [
+                "memory_mib": memory, "jit_enabled": bootJIT, "distro": machine.distro.rawValue,
+                "device_ram_gb": Int((Double(physicalMemory) / Double(1 << 30)).rounded()),
+            ])
+        }
     }
 
     // MARK: - Input
@@ -334,20 +607,75 @@ final class VMController: NSObject {
         Task { await runPage("window.UK?.setCtrl(on)", arguments: ["on": on]) }
     }
 
+    /// The toolbar menu's Paste. (The keyboard bar's paste control, the edit
+    /// menu and ⌘V are system pastes that reach pasteText without this read.)
     func paste() {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        guard let text = UIPasteboard.general.string else { return }
+        pasteText(text)
+    }
+
+    /// The only native path for pasted text into the page: window.UK.paste
+    /// (sanitizePaste, then xterm's bracketed paste). The string is passed as a
+    /// typed callAsyncJavaScript argument, never through a URL or an encoder.
+    func pasteText(_ text: String) {
+        guard !text.isEmpty else { return }
+        ctrlActive = false
+        hostView.bar.setControlActive(false)
+        #if DEBUG
+        // UI tests (ClipboardTests) read what reached this point: xterm's rows
+        // are not in the accessibility tree, and the runner cannot read the pasteboard.
+        hostView.bar.accessibilityValue = "pasted: \(text)"
+        #endif
         Task { await runPage("window.UK?.paste(text)", arguments: ["text": text]) }
+    }
+
+    /// Copies the terminal's selection to the pasteboard, then clears it and
+    /// leaves selection mode. False when nothing is selected.
+    @discardableResult
+    func copySelection() async -> Bool {
+        guard let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty else { return false }
+        UIPasteboard.general.string = selection
+        await runPage("window.UK?.clearSelection?.()")
+        return true
+    }
+
+    /// The bar's Copy key, the edit menu's Copy and ⌘C.
+    func copySelectionWithNotice() {
+        Task {
+            if await copySelection() { notify("Copied selection") }
+        }
     }
 
     /// Copies the terminal's selection; with nothing selected, the visible screen.
     /// Returns what was copied, for a confirmation.
     @discardableResult
     func copySelectionOrScreen() async -> CopyResult {
-        if let selection = await callPage("return window.UK?.selection() ?? ''") as? String, !selection.isEmpty {
-            UIPasteboard.general.string = selection
-            return .selection
-        }
+        if await copySelection() { return .selection }
         return await copyScreen()
+    }
+
+    func setSelectMode(_ on: Bool) {
+        updateSelectMode(on)
+        Task { await runPage("window.UK?.setSelectMode?.(on)", arguments: ["on": on]) }
+    }
+
+    func selectAll() {
+        Task { await runPage("window.UK?.selectAll()") }
+    }
+
+    func notify(_ text: String) {
+        notice = Notice(text: text)
+    }
+
+    private func updateSelectMode(_ on: Bool) {
+        selectMode = on
+        hostView.bar.setSelectActive(on)
+    }
+
+    private func updateHasSelection(_ has: Bool) {
+        hasSelection = has
+        webView.hasSelection = has
+        hostView.bar.setCopyEnabled(has)
     }
 
     @discardableResult
@@ -365,7 +693,7 @@ final class VMController: NSObject {
 
     func hideKeyboard() {
         Task { await runPage("window.UK?.blur()") }
-        webView.endEditing(true)
+        webView?.endEditing(true)
     }
 
     /// After rotation / keyboard / split-view changes have settled.
@@ -392,7 +720,7 @@ final class VMController: NSObject {
     /// (a connection's data chunks) reach it in order; no result.
     private func callPageInOrder(_ body: String, _ arguments: [String: (any Sendable)?]) {
         let args = arguments.mapValues { $0.map { $0 as Any } ?? NSNull() }
-        webView.callAsyncJavaScript(body, arguments: args, in: nil, in: .page, completionHandler: nil)
+        webView?.callAsyncJavaScript(body, arguments: args, in: nil, in: .page, completionHandler: nil)
     }
 
     private func runPage(_ body: String, arguments: [String: any Sendable] = [:]) async {
@@ -402,15 +730,17 @@ final class VMController: NSObject {
     @discardableResult
     private func callPage(_ body: String, arguments: [String: any Sendable] = [:]) async -> Any? {
         do {
-            return try await webView.callAsyncJavaScript(body, arguments: arguments.mapValues { $0 as Any }, in: nil, contentWorld: .page)
+            return try await webView?.callAsyncJavaScript(body, arguments: arguments.mapValues { $0 as Any }, in: nil, contentWorld: .page)
         } catch {
             log.debug("page call failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
 
-    fileprivate func receive(_ body: Any) {
+    fileprivate func receive(_ body: Any, from page: WKWebView?) {
+        guard let page, page === webView, !pageTerminated else { return }
         guard let message = body as? [String: Any], let type = message["type"] as? String else { return }
+        guard !transitioning || type == "net" || type == "diskError" else { return }
         switch type {
         case "net":
             network.handle(message)
@@ -419,8 +749,18 @@ final class VMController: NSObject {
         case "stage":
             let detail = message["detail"] as? String ?? "Booting"
             let progress = message["progress"] as? Double
+            switch message["stage"] as? String {
+            case "compile": bootPhase = max(bootPhase, .compile)
+            case "memory": bootPhase = max(bootPhase, .memory)
+            case "start", "instantiate": bootPhase = max(bootPhase, .start)
+            default: break
+            }
             if case .unsupported = phase { return }
             phase = .booting(detail: detail, progress: progress)
+        case "bootPhase":
+            if let raw = message["phase"] as? String, let reached = GuestBootPhase(rawValue: raw) {
+                bootPhase = max(bootPhase, reached)
+            }
         case "environment":
             let env = message["env"] as? [String: Any] ?? [:]
             environment = env.keys.sorted().map { ($0, Self.describe(env[$0])) }
@@ -437,6 +777,8 @@ final class VMController: NSObject {
             if forced { forcedTerminal = true }
         case "running":
             bootMilliseconds = message["ms"] as? Int
+            kernelStartedAt = Date()
+            bootPhase = max(bootPhase, .kernel)
             if let stats = message["stats"] as? [String: Any] {
                 memoryMiB = (stats["memoryMiB"] as? Int) ?? (stats["memory"] as? [String: Any])?["mib"] as? Int
             }
@@ -447,14 +789,44 @@ final class VMController: NSObject {
             scheduleDebugRestart()
             #endif
             appendLog("[app] running \(bootDistro?.rawValue ?? "?") after \(bootMilliseconds ?? 0) ms, network \(bootNetwork ? "on" : "off")")
+        case "guestReady":
+            guard !guestReady else { return }
+            guestReady = true
+            guestReadyAt = Date()
+            bootPhase = .ready
+            bootKills = 0
+            recovery.resetBootKills()
+            if let distro = bootDistro {
+                settings.clearJITRecovery(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro)
+            }
+            let bootMS = (message["ms"] as? NSNumber)?.intValue ?? bootMilliseconds ?? 0
+            appendLog("[app] guest ready after \(bootMS) ms (\(message["reason"] as? String ?? "signal"))")
+            if let distro = bootDistro {
+                Analytics.send(.vmBootCompleted, properties: [
+                    "memory_mib": allocatedMemoryMiB ?? bootMemoryMiB ?? 0,
+                    "jit_enabled": bootJIT, "distro": distro.rawValue,
+                    "device_ram_gb": Int((Double(physicalMemory) / Double(1 << 30)).rounded()),
+                    "boot_ms": bootMS,
+                ])
+            }
+            scheduleLastGood()
+        case "userActivity":
+            guard !userActivityMarkedGood, phase == .running, let ready = guestReadyAt,
+                  Date().timeIntervalSince(ready) >= RecoveryPolicy.minimumUserActivityRun else { return }
+            userActivityMarkedGood = true
+            markCurrentMemoryGood()
         case "exited":
             let kind = message["kind"] as? String
             let code = message["code"] as? Int
             appendLog("[app] exited kind=\(kind ?? "-") code=\(code.map(String.init) ?? "-")")
-            if kind == "reboot", allowGuestReboot() {
-                load()
+            let classification = TerminationClassifier.guestExitClassification(kind: kind).rawValue
+            let rebooted = TerminationClassifier.guestExitIsReboot(kind: kind, code: code)
+            if rebooted, allowGuestReboot() {
+                recordVMStopped(reason: "guest_exit", classification: classification)
+                transition {}
             } else {
-                phase = .halted(message: kind == "reboot" ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
+                recordVMStopped(reason: "guest_exit", classification: classification)
+                phase = .halted(message: rebooted ? "The machine rebooted too often and was stopped." : "The machine has powered off.")
             }
         case "memory":
             allocatedMemoryMiB = (message["mib"] as? NSNumber)?.intValue
@@ -463,22 +835,60 @@ final class VMController: NSObject {
             appendLog("[app] guest RAM allocated: \(allocatedMemoryMiB.map { "\($0) MiB" } ?? "?") of \((message["requestedMiB"] as? NSNumber)?.intValue ?? 0) requested\(memoryFailures.isEmpty ? "" : "; failed: " + memoryFailures.joined(separator: "; "))")
         case "screen":
             if let data = message["data"] as? String, !data.isEmpty { lastScreen = data }
+        case "mem":
+            if let heartbeat = Self.heartbeat(from: message) {
+                lastHeartbeat = heartbeat
+                updatePeaks(heartbeat)
+            }
+        case "probeProgress":
+            guard let raw = message["pass"] as? String, let pass = MemoryProbeResult.Pass(rawValue: raw),
+                  let reached = (message["reachedMiB"] as? NSNumber)?.intValue else { return }
+            settings.persistProbeProgress(pass: pass, reachedMiB: reached)
+        case "probeFinished":
+            guard let result = MemoryProbeResult.parse(message) else { return }
+            latestProbeResult = result
+            settings.finishProbe(result)
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": result.survived])
+        case "probeEnded":
+            guard probeRequested, let result = latestProbeResult else { return }
+            if result.pass == .idle, result.survived {
+                transition(recovering: true) {}
+            } else {
+                probeRequested = false
+                phase = .halted(message: result.survived
+                    ? "Memory probe finished. Idle and terminal-flood results are in Diagnostics."
+                    : "Memory probe ended at \(result.reachedMiB) MiB during the \(result.pass.rawValue) pass.")
+            }
         case "error":
             let text = message["message"] as? String ?? "Unknown error"
             appendLog("[error] \(text)")
+            recordVMStopped(reason: "error", classification: "unexpected")
             phase = .failed(message: text)
         case "ctrl":
             let on = message["on"] as? Bool ?? false
             ctrlActive = on
             hostView.bar.setControlActive(on)
+        case "selectMode":
+            updateSelectMode(message["on"] as? Bool ?? false)
+        case "selection":
+            updateHasSelection(message["has"] as? Bool ?? false)
+        case "editMenu":
+            // CSS px from the page's top left: points in the web view (the page is not zoomed).
+            guard let x = (message["x"] as? NSNumber)?.doubleValue, let y = (message["y"] as? NSNumber)?.doubleValue else { return }
+            if let has = message["hasSelection"] as? Bool { updateHasSelection(has) }
+            webView.presentEditMenu(at: CGPoint(x: x, y: y))
         case "diskError":
             let text = message["message"] as? String ?? ""
             dataDiskNote = "Saving failed: \(text)"
+            operationError = dataDiskNote
             appendLog("[disk] \(text)")
         case "log":
             let line = message["line"] as? String ?? ""
             if line.contains("data disk") { dataDiskNote = line }
             appendLog(line)
+        case "openURL":
+            // Anything that is not a plain http(s) link is dropped without a word.
+            if let raw = message["url"] as? String, let url = LinkPolicy.openableURL(raw) { openLink(url) }
         default:
             break
         }
@@ -491,8 +901,82 @@ final class VMController: NSObject {
     }
 
     private func appendLog(_ line: String) {
-        logLines.append(line)
+        logLines.append(String(line.prefix(500)))
         if logLines.count > 400 { logLines.removeFirst(logLines.count - 400) }
+    }
+
+    private func scheduleLastGood() {
+        let loads = pageLoads
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(RecoveryPolicy.stableRun))
+            guard let self, self.pageLoads == loads, self.guestReady, self.phase == .running else { return }
+            self.markCurrentMemoryGood()
+        }
+    }
+
+    private func markCurrentMemoryGood() {
+        guard guestReady, let key = currentHistoryKey, let mib = allocatedMemoryMiB ?? bootMemoryMiB else { return }
+        settings.markMemoryGood(mib, for: key)
+    }
+
+    private var nextProbePass: MemoryProbeResult.Pass {
+        settings.probeProgress.nextPass
+    }
+
+    private func cancelProbe() {
+        guard probeRequested else { return }
+        if let result = settings.probeProgress.interruptedResult {
+            settings.finishProbe(result)
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": false])
+        }
+        probeRequested = false
+        latestProbeResult = nil
+    }
+
+    private func recordUserStopIfActive() {
+        guard webView != nil, bootDistro != nil else { return }
+        switch phase {
+        case .starting, .booting, .running:
+            recordVMStopped(reason: "user_stop", classification: "user")
+        case .unsupported, .failed, .halted, .memoryStopped:
+            break
+        }
+    }
+
+    private func updatePeaks(_ heartbeat: MemoryHeartbeat) {
+        let mib = allocatedMemoryMiB ?? bootMemoryMiB ?? 0
+        if heartbeat.estimatedFootprintBytes > (bootEstimatedPeak?.bytes ?? 0) {
+            bootEstimatedPeak = MemoryPeak(bytes: heartbeat.estimatedFootprintBytes, memoryMiB: mib)
+        }
+        if heartbeat.guestTouchedBytes > (bootTouchedPeak?.bytes ?? 0) {
+            bootTouchedPeak = MemoryPeak(bytes: heartbeat.guestTouchedBytes, memoryMiB: mib)
+        }
+        if heartbeat.estimatedFootprintBytes > (settings.allTimeEstimatedPeak?.bytes ?? 0) {
+            settings.allTimeEstimatedPeak = MemoryPeak(bytes: heartbeat.estimatedFootprintBytes, memoryMiB: mib)
+        }
+        if heartbeat.guestTouchedBytes > (settings.allTimeTouchedPeak?.bytes ?? 0) {
+            settings.allTimeTouchedPeak = MemoryPeak(bytes: heartbeat.guestTouchedBytes, memoryMiB: mib)
+        }
+    }
+
+    private static func heartbeat(from message: [String: Any]) -> MemoryHeartbeat? {
+        func i64(_ value: Any?) -> Int64 { (value as? NSNumber)?.int64Value ?? 0 }
+        func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+        guard let raw = message["phase"] as? String, let phase = GuestBootPhase(rawValue: raw) else { return nil }
+        let jit = message["jit"] as? [String: Any] ?? [:]
+        let image = message["image"] as? [String: Any] ?? [:]
+        let terminal = message["terminal"] as? [String: Any] ?? [:]
+        let performance = message["performance"] as? [String: Any]
+        return MemoryHeartbeat(
+            date: Date(), wasmBytes: i64(message["wasmBytes"]), guestTouchedBytes: i64(message["guestTouchedBytes"]),
+            estimatedFootprintBytes: i64(message["estimatedFootprintBytes"]),
+            jitLive: int(jit["live"]), jitMaxLive: int(jit["maxLive"]), jitRetained: int(jit["retained"]),
+            jitBytes: i64(jit["bytes"]), jitFailed: int(jit["failed"]), jitRefused: int(jit["refused"]),
+            imageChunks: int(image["chunks"]), imageCacheBytes: i64(image["bytes"]),
+            xtermPendingBytes: i64(terminal["pendingBytes"]), scrollbackRows: int(terminal["scrollbackRows"]),
+            snapshotBytes: i64(terminal["snapshotBytes"]), performanceUsedBytes: performance.map { i64($0["usedBytes"]) },
+            performanceTotalBytes: performance.map { i64($0["totalBytes"]) }, phase: phase
+        )
     }
 
     private static func describe(_ value: Any?) -> String {
@@ -512,12 +996,13 @@ final class VMController: NSObject {
 
 extension VMController: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = navigationAction.request.url else { return .cancel }
+        guard webView === self.webView, let url = navigationAction.request.url else { return .cancel }
         if url.scheme == AppSchemeHandler.scheme || url.scheme == "about" || url.scheme == "blob" { return .allow }
         #if DEBUG
         if url.host == "127.0.0.1" { return .allow }
         #endif
-        // Links the guest prints (OSC 8) or anything else external: hand to the system.
+        // Not how terminal links open: the page sends those as "openURL" (see
+        // openLink). This only catches any other external navigation.
         if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(url.scheme ?? "") {
             await UIApplication.shared.open(url)
         }
@@ -525,50 +1010,151 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        phase = .failed(message: error.localizedDescription)
+        guard webView === self.webView else { return }
+        if let retiringNavigation, navigation === retiringNavigation {
+            completeRetirement(error)
+        } else if !transitioning {
+            phase = .failed(message: error.localizedDescription)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        phase = .failed(message: error.localizedDescription)
+        self.webView(webView, didFail: navigation, withError: error)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // Restart: the old page (and its guest RAM) is gone; boot the new one.
-        if loadAfterBlank { load() }
+        guard webView === self.webView, let retiringNavigation, navigation === retiringNavigation else { return }
+        completeRetirement()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        handleProcessKill(simulated: false)
+        guard webView === self.webView else { return }
+        pageTerminated = true
+        if transitioning { completeRetirement() }
+        else { handleProcessKill(simulated: false) }
     }
 }
 
 extension VMController {
-    /// iOS killed the web content process, almost always for memory (jetsam).
-    /// Restart once automatically, restoring the terminal's last contents; a
-    /// second kill within RecoveryPolicy.repeatWindow lowers guest RAM one step
-    /// for the next boot and waits for the user.
-    func handleProcessKill(simulated: Bool) {
+    /// Public WebKit APIs do not expose a termination reason. Classify from
+    /// memory warnings and the page's numeric proxy, defaulting to unexpected.
+    func handleProcessKill(
+        simulated: Bool,
+        forceDuringBoot: Bool = false,
+        simulatedMemoryEvidence: Bool = false
+    ) {
+        guard !transitioning, webView != nil else { return }
+        let now = Date()
+        let duringBoot = forceDuringBoot || TerminationClassifier.duringBoot(guestReady: guestReady)
         network.reset()
-        loadAfterBlank = false
         processKills += 1
-        let used = allocatedMemoryMiB ?? bootMemoryMiB
-        appendLog("[app] web content process terminated\(simulated ? " (simulated)" : "") with \(used.map { "\($0) MiB" } ?? "?") guest RAM; kills this session: \(processKills)")
-        log.error("web content process terminated, guest RAM \(used ?? -1) MiB")
-        let usedText = used.map { "up to \($0) MiB of guest RAM" } ?? "its guest RAM"
-        let device = Self.gib(physicalMemory)
-        switch recovery.onKill(at: Date()) {
-        case .autoRestart:
-            let note = "— iOS stopped the machine (out of memory, \(usedText)); restarted it automatically \(Self.timeStamp()) —"
-            recoveryNote = "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). Unkernel restarted it with the same memory; files saved in /data were kept."
-            restoreNote = note
-            load()
-        case let .showCard(stepDown):
-            settings.memoryStepDown = stepDown
-            let next = nextBootMemoryMiB
-            recoveryNote = "Memory lowered to \(next) MiB after repeated stops."
-            phase = .memoryStopped(message: "iOS stopped Unkernel's virtual machine because it ran out of memory. It was using \(usedText) (device memory \(device)). It happened again within two minutes, so Unkernel will start it with \(next) MiB next time. You can choose the memory size in Settings.")
-            restoreNote = "— iOS stopped the machine again (out of memory); restarted with \(next) MiB —"
+        if duringBoot { bootKills += 1 }
+        let used = allocatedMemoryMiB ?? bootMemoryMiB ?? nextBootMemoryMiB
+        if probeRequested {
+            let result = settings.probeProgress.interruptedResult
+                ?? MemoryProbeResult(pass: settings.probeProgress.pass, reachedMiB: settings.probeProgress.reachedMiB, survived: false)
+            let record = TerminationRecord(
+                date: now, classification: .memory, phase: bootPhase, memoryMiB: result.reachedMiB,
+                jitEnabled: false, secondsSinceKernelStart: nil, secondsSinceReady: nil, appState: appState,
+                secondsSinceAppStateChange: max(0, Int(now.timeIntervalSince(appStateChangedAt))),
+                thermalState: Self.thermalState,
+                memoryWarningInLast60Seconds: lastMemoryWarningAt.map { now.timeIntervalSince($0) <= 60 } ?? false,
+                appAvailableMemoryBytes: Int64(os_proc_available_memory()), heartbeat: lastHeartbeat
+            )
+            settings.appendTermination(record)
+            Telemetry.recordWebContentTermination(record)
+            settings.finishProbe(result)
+            probeRequested = false
+            Analytics.send(.memoryProbeFinished, properties: ["reached_mib": result.reachedMiB, "survived": false])
+            phase = .memoryStopped(message: "Probe reached \(result.reachedMiB) MiB touched during the \(result.pass.rawValue) pass before iOS stopped it.")
+            return
         }
+
+        let recentWarning = lastMemoryWarningAt.map { now.timeIntervalSince($0) <= 60 } ?? false
+        let ceiling = MemoryPolicy.ceilingEstimateBytes(physicalMemory: physicalMemory, idiom: idiom)
+        let evidenceClassification = TerminationClassifier.classify(
+            memoryWarningInLast60Seconds: recentWarning, heartbeat: lastHeartbeat,
+            ceilingBytes: ceiling, probeFailure: simulatedMemoryEvidence
+        )
+        let sinceKernel = kernelStartedAt.map { max(0, Int(now.timeIntervalSince($0))) }
+        let sinceReady = guestReadyAt.map { max(0, Int(now.timeIntervalSince($0))) }
+        let knownGood = currentHistoryKey.flatMap {
+            settings.historyEntry(for: $0, now: now, appBuild: Self.appBuild)?.lastGoodMiB
+        }
+        let safeDefault = MemoryPolicy.recommendedMiB(
+            physicalMemory: physicalMemory, idiom: idiom, distro: bootDistro ?? .default
+        )
+        let decision = recovery.onTermination(
+            at: now, classification: evidenceClassification, duringBoot: duringBoot, currentMiB: used,
+            jitEnabled: bootJIT, safeDefaultMiB: safeDefault, lastGoodMiB: knownGood,
+            secondsSinceReady: sinceReady.map(TimeInterval.init), mayDisableJIT: appState != "background"
+        )
+        // A second unexpected stop at the same size within ten minutes is the
+        // one policy-based escalation allowed without direct memory evidence.
+        let classification = recovery.effectiveClassification ?? evidenceClassification
+        let record = TerminationRecord(
+            date: now, classification: classification, phase: bootPhase, memoryMiB: used, jitEnabled: bootJIT,
+            secondsSinceKernelStart: sinceKernel, secondsSinceReady: sinceReady, appState: appState,
+            secondsSinceAppStateChange: max(0, Int(now.timeIntervalSince(appStateChangedAt))),
+            thermalState: Self.thermalState, memoryWarningInLast60Seconds: recentWarning,
+            appAvailableMemoryBytes: Int64(os_proc_available_memory()), heartbeat: lastHeartbeat
+        )
+        settings.appendTermination(record)
+        Telemetry.recordWebContentTermination(record)
+        recordVMStopped(reason: "web_process_terminated", classification: classification.rawValue)
+        if classification == .memory, let key = currentHistoryKey {
+            settings.markMemoryBad(used, for: key, now: now, appBuild: Self.appBuild)
+        }
+
+        let when = duringBoot ? "while booting" : "while running"
+        appendLog("[app] web content process terminated \(when)\(simulated ? " (simulated)" : ""): \(classification.rawValue), phase \(bootPhase.rawValue), guest RAM set to \(used) MiB, estimated peak \(Self.mb(lastHeartbeat?.estimatedFootprintBytes)) MB, JIT \(bootJIT ? "on" : "off")")
+        log.error("web content process terminated \(when, privacy: .public), classification \(classification.rawValue, privacy: .public), phase \(self.bootPhase.rawValue, privacy: .public)")
+        lastKillDescription = "\(classification == .memory ? "Memory-likely" : "Unexpected") \(when), phase \(bootPhase.rawValue), \(Self.timeStamp())"
+
+        switch decision {
+        case let .restart(next, jitEnabled, steppedDown, reason):
+            settings.recoveryMiB = next
+            if let distro = bootDistro {
+                let jitKey = settings.jitRecoveryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro)
+                if jitEnabled { settings.recoveryJITDisabledKeys.remove(jitKey) }
+                else { settings.recoveryJITDisabledKeys.insert(jitKey) }
+            }
+            if steppedDown {
+                Analytics.send(.vmMemorySteppedDown, properties: [
+                    "from_mib": used, "to_mib": next, "reason": reason?.rawValue ?? "memory_evidence",
+                ])
+            }
+            let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
+            recoveryNote = classification == .unexpected
+                ? "The machine stopped unexpectedly. Unkernel kept \(used) MiB\(jitEnabled ? "." : " and turned the JIT off for one boot.")"
+                : "Memory evidence was present. Guest RAM changed from \(used) to \(next) MiB (estimated page peak \(estimate) MB)."
+            restoreNote = classification == .unexpected
+                ? "— machine stopped unexpectedly; restarting at \(next) MiB with JIT \(jitEnabled ? "unchanged" : "off") —"
+                : "— machine stopped with memory evidence; restarting at \(next) MiB —"
+            transition(recovering: true) {}
+        case let .stop(memoryMiB, finalClassification):
+            settings.recoveryMiB = memoryMiB
+            if memoryMiB < used {
+                Analytics.send(.vmMemorySteppedDown, properties: [
+                    "from_mib": used, "to_mib": memoryMiB, "reason": RecoveryPolicy.StepReason.bootFailure.rawValue,
+                ])
+            }
+            let estimate = Self.mb(lastHeartbeat?.estimatedFootprintBytes)
+            recoveryNote = finalClassification == .memory
+                ? "Stopped with memory evidence. The next Restart will use at most \(memoryMiB) MiB."
+                : "Stopped unexpectedly. The next Restart will use at most \(memoryMiB) MiB."
+            phase = .memoryStopped(message: finalClassification == .memory
+                ? "The machine stopped with memory evidence. The next Restart will use at most \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate)."
+                : "The machine stopped unexpectedly. The next Restart will use at most \(memoryMiB) MiB; the page's estimated peak memory was \(estimate) MB (estimate). No public iOS API reports the WebContent termination reason.")
+        }
+    }
+
+    private func recordVMStopped(reason: String, classification: String) {
+        Analytics.send(.vmStopped, properties: AnalyticsPolicy.vmStoppedProperties(
+            reason: reason, classification: classification, phase: bootPhase.rawValue,
+            memoryMiB: allocatedMemoryMiB ?? bootMemoryMiB ?? 0, jitEnabled: bootJIT,
+            secondsSinceReady: guestReadyAt.map { max(0, Int(Date().timeIntervalSince($0))) }
+        ))
     }
 
     #if DEBUG
@@ -593,7 +1179,10 @@ extension VMController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, self.pageLoads == loads, self.phase == .running else { return }
-            self.handleProcessKill(simulated: true)
+            self.handleProcessKill(
+                simulated: true, forceDuringBoot: Self.debugFlag("UKSimulateBootKill"),
+                simulatedMemoryEvidence: !Self.debugFlag("UKSimulateUnexpectedKill")
+            )
         }
     }
     #endif
@@ -602,8 +1191,52 @@ extension VMController {
         String(format: "%.1f GB", Double(bytes) / Double(1 << 30))
     }
 
+    static func mb(_ bytes: Int64?) -> Int { Int((Double(bytes ?? 0) / 1_000_000).rounded()) }
+
+    private static var deviceModel: String { FeedbackContext.machineIdentifier() }
+    private static var osMajor: String { UIDevice.current.systemVersion.split(separator: ".").first.map(String.init) ?? "0" }
+    private static var appBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0" }
+    private static var thermalState: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
+    }
+
     private static func timeStamp() -> String {
         Date().formatted(date: .omitted, time: .shortened)
+    }
+}
+
+// MARK: - Links
+
+extension VMController: SFSafariViewControllerDelegate {
+    /// A link tapped in the terminal (already checked by LinkPolicy): an in-app
+    /// Safari sheet, so a sign-in code can be copied and pasted back after Done.
+    fileprivate func openLink(_ url: URL) {
+        // Host only: OAuth URLs carry state and code challenges.
+        let host = url.host ?? "?"
+        appendLog("[app] open link \(host)")
+        log.notice("open link \(host, privacy: .public)")
+        guard var top = hostView?.window?.rootViewController else {
+            UIApplication.shared.open(url)
+            return
+        }
+        while let presented = top.presentedViewController { top = presented }
+        guard !(top is SFSafariViewController) else { return }
+        hideKeyboard()
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .done
+        safari.delegate = self
+        top.present(safari, animated: true)
+    }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        // Back to the terminal with the keyboard up, ready to paste.
+        focusTerminal()
     }
 }
 
@@ -613,6 +1246,6 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     init(_ target: VMController) { self.target = target }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.receive(message.body)
+        target?.receive(message.body, from: message.webView)
     }
 }

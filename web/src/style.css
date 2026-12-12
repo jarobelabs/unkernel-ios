@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 @import "@xterm/xterm/css/xterm.css";
 
 html, body {
@@ -26,7 +27,20 @@ html, body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* xterm's hidden input: keep iOS from zooming, capitalising or autocorrecting. */
+/* Selection is the page's own (touchselect.ts): WebKit's text selection,
+   loupe and callout must not start on a long press over the terminal. */
+.xterm .xterm-screen,
+.xterm .xterm-rows {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* xterm's hidden input: keep iOS from zooming, capitalising or autocorrecting.
+   It sits inside .xterm-screen, so it gets text selection back (typing and
+   WebKit's paste need an editable, selectable field). */
 .xterm .xterm-helper-textarea {
   font-size: 16px !important;
+  -webkit-user-select: text;
+  user-select: text;
 }

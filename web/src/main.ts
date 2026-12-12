@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The page the Unkernel iOS app loads into its WKWebView: an xterm.js terminal
 // wired to an unkernel kernel (Linux compiled to WebAssembly) booting the
 // bundled Alpine image. Everything it loads is served by the app itself
@@ -8,12 +8,17 @@
 //   page -> native: window.webkit.messageHandlers.uk.postMessage({ type, ... })
 //   native -> page: window.UK.<method>(...) via callAsyncJavaScript
 import "./style.css";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferCell, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
-import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, type BootProgress, type KernelInstance } from "unkernel/web";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, openDistroDisk, type BootProgress, type KernelInstance } from "unkernel/web";
 import { nativeBackend } from "./nativenet";
 import { sanitizeSize } from "./termsize";
+import { sanitizePaste } from "./paste";
+import { attachTouchSelection } from "./touchselect";
+import { MAX_JOINED_ROWS, continuesHard, findHardWrappedLinks, type Row } from "./links";
+import { GuestReadyDetector, UserActivityGate, cleanConsole, heartbeatPayload, parseMeminfo, type BootPhase } from "./memory";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -32,6 +37,8 @@ type Config = {
   memoryFallbackMiB: number[];
   /** Compressed swap in guest RAM (SDK zram option). */
   zram: boolean;
+  /** kwemu's JIT tier (native MemoryPolicy.jitEnabled: off on iPad at the smallest memory). */
+  jit: boolean;
   /** Terminal contents saved before iOS stopped the last machine (xterm serialize format), or null. */
   restoreScreen: string | null;
   /** The line shown under the restored contents. */
@@ -40,6 +47,10 @@ type Config = {
   debugAllocMiB: number;
   /** DEBUG only: compile unkernel.wasm in terminal-only mode (measures JSC's compile footprint). */
   debugCompileKernel: boolean;
+  /** Release diagnostics probe: compile, allocate/touch memory, but never boot Linux. */
+  memoryProbe: boolean;
+  /** A probe page runs exactly one pass; native creates a fresh page for the flooded pass. */
+  memoryProbePass: "idle" | "flooded";
 };
 
 declare global {
@@ -59,10 +70,13 @@ const config: Config = {
   forceTerminal: false,
   memoryFallbackMiB: [],
   zram: false,
+  jit: true,
   restoreScreen: null,
   restoreNote: null,
   debugAllocMiB: 0,
   debugCompileKernel: false,
+  memoryProbe: false,
+  memoryProbePass: "idle",
   ...(window.UK_CONFIG ?? {}),
 };
 if (!/^[a-z0-9]+$/.test(config.distro)) config.distro = "alpine";
@@ -76,7 +90,12 @@ function post(message: Record<string, unknown>): void {
   if (!window.webkit?.messageHandlers?.uk) console.log("[uk]", message);
 }
 
-const log = (line: string) => post({ type: "log", line });
+let sdkLogLines = 0;
+let sdkLogDropped = 0;
+const log = (line: string) => {
+  if (sdkLogLines++ < 200) post({ type: "log", line: line.slice(0, 500) });
+  else sdkLogDropped++;
+};
 
 // --- terminal -------------------------------------------------------------------
 
@@ -84,8 +103,8 @@ const term = new Terminal({
   fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
   fontSize: config.fontSize,
   cursorBlink: true,
-  // ~12 bytes per cell: 3000 lines x 120 columns is about 4 MB.
-  scrollback: 3000,
+  // Recomputed after every resize: at most 1000 rows and about 4 MB of cells.
+  scrollback: 1000,
   allowProposedApi: false,
   macOptionIsMeta: true,
   theme: {
@@ -107,6 +126,151 @@ term.loadAddon(serializer);
 const host = document.getElementById("term")!;
 term.open(host);
 
+const OUTPUT_MAX = 4 * 1048576;
+const outputQueue: Uint8Array[] = [];
+let outputPendingBytes = 0;
+let outputFrame = 0;
+let outputSkipped = false;
+let lastOutputAt = 0;
+const encoder = new TextEncoder();
+
+function clearOutputQueue(): void {
+  outputQueue.length = 0;
+  outputPendingBytes = 0;
+  outputSkipped = false;
+  if (outputFrame) cancelAnimationFrame(outputFrame);
+  outputFrame = 0;
+}
+
+const outputDrainWaiters: Array<() => void> = [];
+
+function resolveOutputDrain(): void {
+  if (outputPendingBytes !== 0) return;
+  for (const resolve of outputDrainWaiters.splice(0)) resolve();
+}
+
+/** One xterm write per animation frame, with backpressure accounting. */
+function queueOutput(bytes: Uint8Array | string): void {
+  const data = typeof bytes === "string" ? encoder.encode(bytes) : bytes.slice();
+  lastOutputAt = performance.now();
+  screenDirty = true;
+  if (outputPendingBytes + data.byteLength > OUTPUT_MAX) {
+    if (!outputSkipped) {
+      outputSkipped = true;
+      const marker = encoder.encode("\r\n[output skipped]\r\n");
+      if (outputPendingBytes + marker.byteLength <= OUTPUT_MAX) {
+        outputQueue.push(marker);
+        outputPendingBytes += marker.byteLength;
+        if (!outputFrame) outputFrame = requestAnimationFrame(flushOutput);
+      }
+    }
+    return;
+  }
+  outputQueue.push(data);
+  outputPendingBytes += data.byteLength;
+  if (!outputFrame) outputFrame = requestAnimationFrame(flushOutput);
+}
+
+function flushOutput(): void {
+  outputFrame = 0;
+  if (!outputQueue.length) return;
+  const chunks = outputQueue.splice(0);
+  const size = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+  term.write(data, () => {
+    outputPendingBytes = Math.max(0, outputPendingBytes - size);
+    if (outputPendingBytes < OUTPUT_MAX / 2) outputSkipped = false;
+    resolveOutputDrain();
+  });
+}
+
+/** Flushes queued and in-flight writes and resolves after xterm parsed them. */
+function waitForOutputDrain(): Promise<void> {
+  if (outputFrame) cancelAnimationFrame(outputFrame);
+  outputFrame = 0;
+  flushOutput();
+  if (outputPendingBytes === 0) return Promise.resolve();
+  return new Promise((resolve) => outputDrainWaiters.push(resolve));
+}
+
+// --- links ------------------------------------------------------------------------
+// Every tapped link (plain URLs and OSC 8 hyperlinks) goes through openLink:
+// http(s) only, opened by native in an in-app Safari sheet (VMController,
+// LinkPolicy re-checks it). In a desktop browser, a new tab.
+
+function openLink(uri: string): void {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  if (window.webkit?.messageHandlers?.uk) {
+    post({ type: "openURL", url: uri });
+  } else {
+    window.open(uri, "_blank", "noopener");
+  }
+}
+
+// OSC 8: replaces xterm's default handler, which asks with confirm() (no UI in our web view).
+term.options.linkHandler = { activate: (_e, uri) => openLink(uri), allowNonHttpProtocols: false };
+
+/** One buffer row as links.ts reads it: a character per cell, non-ASCII as a space. */
+let scratchCell: IBufferCell | undefined;
+function rowAt(index: number): Row | null {
+  const buffer = term.buffer.active;
+  const line = buffer.getLine(index);
+  if (!line) return null;
+  let text = "";
+  for (let x = 0; x < term.cols; x++) {
+    scratchCell = line.getCell(x, scratchCell);
+    const ch = scratchCell?.getChars() ?? "";
+    text += ch.length === 1 && ch >= "!" && ch <= "~" ? ch : " ";
+  }
+  return { text, wrapped: line.isWrapped };
+}
+
+// URLs broken by real newlines (links.ts). Registered before the addon, so
+// where both match (the addon sees only the first piece) this full link wins:
+// xterm uses the earliest provider with a link at the tapped cell.
+term.registerLinkProvider({
+  provideLinks(y, callback) {
+    const index = y - 1;
+    const here = rowAt(index);
+    if (!here) return callback(undefined);
+    // Walk out to the rows a joined URL through this row could span.
+    const reach = MAX_JOINED_ROWS;
+    const rows: Row[] = [here];
+    let first = index;
+    while (first > 0 && index - first < reach) {
+      const prev = rowAt(first - 1);
+      if (!prev || !(rows[0]!.wrapped || continuesHard(prev.text, rows[0]!.text, term.cols))) break;
+      rows.unshift(prev);
+      first--;
+    }
+    while (rows.length < 2 * reach) {
+      const next = rowAt(first + rows.length);
+      if (!next || !(next.wrapped || continuesHard(rows[rows.length - 1]!.text, next.text, term.cols))) break;
+      rows.push(next);
+    }
+    if (rows.length < 2) return callback(undefined);
+    const links: ILink[] = findHardWrappedLinks(rows, term.cols)
+      .filter((l) => first + l.start.row <= index && index <= first + l.end.row)
+      .map((l) => ({
+        text: l.url,
+        range: { start: { x: l.start.col + 1, y: first + l.start.row + 1 }, end: { x: l.end.col + 1, y: first + l.end.row + 1 } },
+        activate: (_e, text) => openLink(text),
+      }));
+    callback(links.length ? links : undefined);
+  },
+});
+
+// URLs within one line, including rows the terminal soft-wrapped.
+term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
+
 // iOS: no autocorrect, autocapitalisation or smart punctuation in the terminal's input.
 const textarea = host.querySelector("textarea");
 if (textarea) {
@@ -115,10 +279,53 @@ if (textarea) {
   }
 }
 
+// Touch selection (long press, drag) for xterm, which only selects with a mouse.
+const touchSelection = attachTouchSelection(term, host, post);
+
+// A paste WebKit performs itself (⌘V, the keyboard's or edit menu's Paste)
+// takes the same path as every other paste: UK.paste -> sanitizePaste ->
+// term.paste. Capture phase on the host, so xterm's own paste listeners (on
+// its textarea and element) never see it and nothing is pasted twice.
+host.addEventListener("paste", (e) => {
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const text = e.clipboardData?.getData("text/plain") ?? "";
+  if (text) api.paste(text);
+}, { capture: true });
+
 let vm: KernelInstance | null = null;
 let ctrl = false;
+let bootPhase: BootPhase = "compile";
+let kernelStartedAt = 0;
+let guestReadyAt = 0;
+let guestReadySent = false;
+const userActivity = new UserActivityGate();
+const readyDetector = new GuestReadyDetector(config.distro);
+let readyFallback: ReturnType<typeof setTimeout> | undefined;
 /** DEBUG terminal-only mode (no kernel): typed input echoes locally. */
 let localEcho = false;
+
+function setBootPhase(phase: BootPhase): void {
+  const order: BootPhase[] = ["compile", "memory", "start", "kernel", "userland", "ready"];
+  if (order.indexOf(phase) < order.indexOf(bootPhase)) return;
+  bootPhase = phase;
+  post({ type: "bootPhase", phase });
+}
+
+function markGuestReady(reason: "prompt" | "timeout"): void {
+  if (guestReadySent) return;
+  guestReadySent = true;
+  guestReadyAt = performance.now();
+  userActivity.ready(guestReadyAt);
+  clearTimeout(readyFallback);
+  setBootPhase("ready");
+  post({ type: "guestReady", reason, ms: Math.round(guestReadyAt - kernelStartedAt) });
+}
+
+
+function reportUserActivity(): void {
+  if (guestReadySent && userActivity.shouldReport(performance.now())) post({ type: "userActivity" });
+}
 
 function setCtrl(on: boolean, notify = true): void {
   if (ctrl === on) return;
@@ -140,9 +347,13 @@ function send(data: string | Uint8Array): void {
   if (vm) {
     vm.write(data);
   } else if (localEcho && typeof data === "string") {
-    term.write(data.replace(/\r/g, "\r\n").replace(/\x7f/g, "\b \b"));
+    queueOutput(data.replace(/\r/g, "\r\n").replace(/\x7f/g, "\b \b"));
   }
 }
+
+// onData can include xterm's automatic terminal replies. onKey is a real DOM
+// key gesture; paste and accessory-bar input report through their explicit APIs.
+term.onKey(() => reportUserActivity());
 
 term.onData((data) => {
   if (ctrl && data.length === 1) {
@@ -175,6 +386,7 @@ function refit(): void {
       return;
     }
   }
+  term.options.scrollback = Math.max(0, Math.min(1000, Math.floor(4_000_000 / Math.max(1, size.cols * 12))));
   if (size.cols !== lastSize.cols || size.rows !== lastSize.rows) {
     lastSize = size;
     vm?.resize(size.cols, size.rows);
@@ -208,6 +420,7 @@ const KEYS: Record<string, [string, string?]> = {
 const api = {
   /** Text from the accessory bar (|, ~, / ...): goes through the sticky Ctrl like typed text. */
   input(text: string): void {
+    reportUserActivity();
     if (ctrl && text.length === 1) {
       setCtrl(false);
       send(ctrlChar(text));
@@ -218,6 +431,7 @@ const api = {
   key(name: string): void {
     const k = KEYS[name];
     if (!k) return;
+    reportUserActivity();
     const app = term.modes.applicationCursorKeysMode;
     setCtrl(false);
     send(app && k[1] ? k[1] : k[0]);
@@ -226,8 +440,11 @@ const api = {
     setCtrl(on, false);
     term.focus();
   },
+  /** The only way pasted text reaches the guest (bracketed when the guest turned it on). */
   paste(text: string): void {
-    term.paste(text);
+    reportUserActivity();
+    setCtrl(false);
+    term.paste(sanitizePaste(text));
     term.focus();
   },
   selection(): string {
@@ -242,6 +459,14 @@ const api = {
   selectAll(): void {
     term.selectAll();
   },
+  /** The keyboard bar's Select toggle: one-finger drags select instead of scrolling. */
+  setSelectMode(on: boolean): void {
+    touchSelection.setSelectMode(on);
+  },
+  /** Clears the selection and leaves selection mode (after a copy). */
+  clearSelection(): void {
+    touchSelection.clear();
+  },
   setFontSize(px: number): void {
     if (!Number.isFinite(px) || px < 6 || px > 48) return;
     term.options.fontSize = px;
@@ -249,21 +474,25 @@ const api = {
   },
   /** The terminal's recent contents (for restoring them after iOS stops the machine). */
   snapshot(): string {
-    return snapshotScreen();
+    return snapshotScreen(true);
+  },
+  /** Native calls this immediately before backgrounding. */
+  backgroundHeartbeat(): void {
+    sendHeartbeat();
   },
   /** Stops the machine and drops everything before the page is replaced (Restart). */
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<boolean> {
     stopTimers();
+    const saved = await this.sync();
     if (vm) {
-      try {
-        await Promise.race([vm.sync(), new Promise((r) => setTimeout(r, 3000))]);
-      } catch { /* best effort */ }
       try { vm.stop(); } catch { /* already stopped */ }
       vm = null;
     }
     net?.close?.();
+    clearOutputQueue();
     debugMemory = null;
     debugModule = null;
+    return saved;
   },
   /** Native calls this once a size change (rotation, keyboard) has settled. */
   refit(): void {
@@ -386,47 +615,120 @@ async function environment(): Promise<Record<string, unknown>> {
 // --- keeping state through a jetsam ------------------------------------------------------
 // iOS may kill the web content process for memory at any moment; native then
 // restarts it. The data disk is flushed every 20 s so little is lost (the
-// guest's ext4 journal covers the rest), and the terminal's recent contents
-// go to native every 5 s (when they changed) to be shown again after the restart.
+// guest's ext4 journal covers the rest), and a bounded terminal snapshot goes
+// to native only after output has been quiet and no more than once per 10 s.
 
-const SNAPSHOT_MS = 5000;
+const SNAPSHOT_MS = 1000;
+const SNAPSHOT_MIN_INTERVAL_MS = 10000;
 const SYNC_MS = 20000;
-const SNAPSHOT_MAX = 1 << 20;
+const SNAPSHOT_MAX = 256 * 1024;
+const HEARTBEAT_MS = 5000;
+const MEMINFO_MS = 30000;
 let screenDirty = false;
 let snapshotTimer: ReturnType<typeof setInterval> | undefined;
 let syncTimer: ReturnType<typeof setInterval> | undefined;
+let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+let meminfoTimer: ReturnType<typeof setInterval> | undefined;
 let debugMemory: WebAssembly.Memory | null = null;
-term.onWriteParsed(() => { screenDirty = true; });
+let snapshotBytes = 0;
+let lastSnapshotAt = 0;
+let lastSnapshotData = "";
+let guestTouchedHighWater = 0;
+term.onWriteParsed(() => { screenDirty = true; lastOutputAt = performance.now(); });
 
-function snapshotScreen(): string {
-  for (const rows of [1000, 400, 100, 0]) {
-    const data = serializer.serialize({ scrollback: rows });
-    if (data.length <= SNAPSHOT_MAX) return data;
+function snapshotScreen(force = false): string {
+  const now = performance.now();
+  if (!force && (!screenDirty || now - lastOutputAt < 1000 || now - lastSnapshotAt < SNAPSHOT_MIN_INTERVAL_MS)) {
+    return lastSnapshotData;
   }
-  return "";
+  for (const rows of [300, 100, 0]) {
+    const data = serializer.serialize({ scrollback: rows });
+    if (new Blob([data]).size <= SNAPSHOT_MAX) {
+      snapshotBytes = new Blob([data]).size;
+      lastSnapshotAt = now;
+      screenDirty = false;
+      lastSnapshotData = data;
+      return lastSnapshotData;
+    }
+  }
+  snapshotBytes = 0;
+  lastSnapshotAt = now;
+  screenDirty = false;
+  lastSnapshotData = "";
+  return lastSnapshotData;
+}
+
+function imageCacheStats(): { chunks: number; bytes: number } {
+  try {
+    const disk = (vm as unknown as { kernel?: { block?: { disks?: Array<{ base?: { chunks?: Map<unknown, Uint8Array> } }> } } })?.kernel?.block?.disks?.[0];
+    const chunks = disk?.base?.chunks;
+    if (!chunks) return { chunks: 0, bytes: 0 };
+    let bytes = 0;
+    for (const chunk of chunks.values()) bytes += chunk.byteLength;
+    return { chunks: chunks.size, bytes };
+  } catch { return { chunks: 0, bytes: 0 }; }
+}
+
+function sendHeartbeat(): void {
+  const stats = vm?.stats();
+  const cache = imageCacheStats();
+  const perf = (performance as unknown as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number } }).memory ?? null;
+  post(heartbeatPayload({
+    wasmBytes: vm ? vm.memoryMiB * 1048576 : debugMemory?.buffer.byteLength ?? 0,
+    guestTouchedBytes: guestTouchedHighWater,
+    jit: stats?.jit,
+    imageChunks: cache.chunks,
+    imageCacheBytes: cache.bytes,
+    xtermPendingBytes: outputPendingBytes,
+    scrollbackRows: term.buffer.active.length,
+    snapshotBytes,
+    performanceMemory: perf,
+    phase: bootPhase,
+  }));
+}
+
+async function readGuestMemory(): Promise<void> {
+  if (!vm || !guestReadySent) return;
+  try {
+    const result = await vm.exec("/bin/cat", ["/proc/meminfo"], { encoding: "utf8", maxBuffer: 64 * 1024 });
+    const info = parseMeminfo(result.stdout);
+    if (info) guestTouchedHighWater = Math.max(guestTouchedHighWater, info.totalBytes - info.freeBytes);
+  } catch { /* stats are optional; never disturb the guest for diagnostics */ }
 }
 
 function startTimers(): void {
   stopTimers();
   snapshotTimer = setInterval(() => {
-    if (!screenDirty) return;
-    screenDirty = false;
-    post({ type: "screen", data: snapshotScreen() });
+    const now = performance.now();
+    if (!screenDirty || now - lastOutputAt < 1000 || now - lastSnapshotAt < SNAPSHOT_MIN_INTERVAL_MS) return;
+    const data = snapshotScreen();
+    if (data) post({ type: "screen", data });
   }, SNAPSHOT_MS);
   syncTimer = setInterval(() => {
     vm?.sync().catch((e: unknown) => log(`[host] periodic sync: ${(e as Error)?.message ?? e}`));
   }, SYNC_MS);
+  heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
+  meminfoTimer = setInterval(() => void readGuestMemory(), MEMINFO_MS);
+  sendHeartbeat();
 }
 
 function stopTimers(): void {
   clearInterval(snapshotTimer);
   clearInterval(syncTimer);
+  clearInterval(heartbeatTimer);
+  clearInterval(meminfoTimer);
+  clearTimeout(readyFallback);
 }
 
 function restoreEarlierScreen(): void {
-  if (!config.restoreScreen) return;
-  term.write(config.restoreScreen);
-  term.write(`\r\n\x1b[0m${DIM}${config.restoreNote ?? "— machine restarted —"}${OFF}\r\n\r\n`);
+  const screen = config.restoreScreen;
+  const note = config.restoreNote;
+  config.restoreScreen = null;
+  config.restoreNote = null;
+  window.UK_CONFIG = undefined;
+  if (!screen) return;
+  queueOutput(screen);
+  queueOutput(`\r\n\x1b[0m${DIM}${note ?? "— machine restarted —"}${OFF}\r\n\r\n`);
 }
 
 /** DEBUG leak probe: hold N MiB of touched wasm memory, like a guest's RAM. */
@@ -448,6 +750,73 @@ async function debugCompile(): Promise<void> {
     term.write(`[debug] compiled unkernel.wasm in ${Math.round(performance.now() - t0)} ms\r\n$ `);
   } catch (e) {
     term.write(`[debug] compile failed: ${(e as Error).message}\r\n$ `);
+  }
+}
+
+const sleepFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+type ProbeResult = { pass: "idle" | "flooded"; reachedMiB: number; survived: boolean };
+
+async function probePass(pass: "idle" | "flooded"): Promise<ProbeResult> {
+  post({ type: "probeProgress", pass, reachedMiB: 0 });
+  if (pass === "flooded") {
+    const chunk = new Uint8Array(64 * 1024).fill(88);
+    chunk[chunk.length - 1] = 10;
+    for (let sent = 0; sent < 20 * 1048576; sent += chunk.length) {
+      if (outputPendingBytes + chunk.length > OUTPUT_MAX) await waitForOutputDrain();
+      queueOutput(chunk);
+    }
+    await waitForOutputDrain();
+  }
+
+  let allocated = 0;
+  for (const mib of [2048, 1536, 1024]) {
+    try {
+      const pages = Math.ceil((mib * 1048576) / 65536);
+      debugMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+      allocated = mib;
+      break;
+    } catch { /* try the next address-space size */ }
+  }
+  if (!debugMemory) {
+    return { pass, reachedMiB: 0, survived: false };
+  }
+
+  const bytes = new Uint8Array(debugMemory.buffer);
+  let reached = 0;
+  post({ type: "probeProgress", pass, reachedMiB: reached });
+  for (let endMiB = 64; endMiB <= allocated; endMiB += 64) {
+    // Native synchronously persists the last completed boundary before the next writes.
+    post({ type: "probeProgress", pass, reachedMiB: reached });
+    const start = reached * 1048576;
+    const end = Math.min(endMiB * 1048576, bytes.length);
+    for (let i = start; i < end; i += 16 * 1024) bytes[i] = 1;
+    reached = Math.round(end / 1048576);
+    post({ type: "probeProgress", pass, reachedMiB: reached });
+    sendHeartbeat();
+    await sleepFrame();
+  }
+  debugMemory = null;
+  return { pass, reachedMiB: reached, survived: true };
+}
+
+async function runMemoryProbe(pass: "idle" | "flooded"): Promise<void> {
+  setBootPhase("compile");
+  let finished = false;
+  try {
+    debugModule = await WebAssembly.compileStreaming(fetch("unkernel.wasm"));
+    startTimers();
+    const result = await probePass(pass);
+    post({ type: "probeFinished", ...result });
+    finished = true;
+    queueOutput("\r\n[memory probe finished]\r\n$ ");
+    await waitForOutputDrain();
+  } catch {
+    if (!finished) post({ type: "probeFinished", pass, reachedMiB: 0, survived: false });
+  } finally {
+    stopTimers();
+    sendHeartbeat();
+    post({ type: "probeEnded" });
   }
 }
 
@@ -501,12 +870,14 @@ function onProgress(p: BootProgress): void {
       stage("download", `Loading the ${p.what}`, p.total ? p.loaded / p.total : undefined);
       break;
     case "compile":
+      setBootPhase("compile");
       stage("compile", "Compiling the kernel");
       break;
     case "compiled":
       log(`[host] compiled in ${p.ms} ms (memory64: ${p.memory64})`);
       break;
     case "memory": {
+      setBootPhase("memory");
       const m = p as unknown as { mib?: number; requestedMiB?: number; failures?: string[] };
       post({ type: "memory", mib: m.mib ?? null, requestedMiB: m.requestedMiB ?? null, failures: m.failures ?? [] });
       stage("memory", `Allocating ${m.mib ?? "?"} MiB of memory`);
@@ -516,6 +887,7 @@ function onProgress(p: BootProgress): void {
       stage("instantiate", "Starting the kernel");
       break;
     case "start":
+      setBootPhase("start");
       stage("start", "Booting Linux");
       break;
     default:
@@ -532,12 +904,20 @@ async function boot(): Promise<void> {
   const support = await checkSupport();
   post({ type: "support", ok: support.ok, problems: support.problems, jspi: support.jspi, memory64: support.memory64, forced: !support.ok && config.forceTerminal });
   if (!support.ok) {
+    if (config.memoryProbe) {
+      post({ type: "probeFinished", pass: config.memoryProbePass, reachedMiB: 0, survived: false });
+      post({ type: "probeEnded" });
+      return;
+    }
     if (config.forceTerminal) {
       // DEBUG only: exercise the terminal, keyboard bar and rotation without a kernel.
       localEcho = true;
       term.write(`\x1b[33m[debug] no JSPI here (${support.problems.join("; ")}).\x1b[0m\r\n`);
       term.write("[debug] terminal-only mode: keys echo locally, no kernel runs.\r\n$ ");
       post({ type: "running", ms: 0, stats: {}, forced: true, distro: config.distro });
+      kernelStartedAt = performance.now();
+      setBootPhase("kernel");
+      markGuestReady("prompt");
       term.focus();
       debugAllocate(config.debugAllocMiB);
       if (config.debugCompileKernel) void debugCompile();
@@ -547,12 +927,18 @@ async function boot(): Promise<void> {
     return;
   }
 
+  if (config.memoryProbe) {
+    await runMemoryProbe(config.memoryProbePass);
+    return;
+  }
+
   const t0 = performance.now();
   try {
+    const distro = await openDistroDisk(new URL(`${config.distro}.erofs`, location.href), { prefetch: false, log });
     vm = await createKernel({
       // Both served by the app from its bundle (App/Web/).
       kernel: new URL("unkernel.wasm", location.href).href,
-      distro: new URL(`${config.distro}.erofs`, location.href).href,
+      distro,
       // Real TCP + DNS through the app's sockets (nativenet.ts), or no eth0 at all.
       ...(net ? { net } : {}),
       // The persistent /data disk, in IndexedDB (the SDK falls back to memory if it cannot open it).
@@ -563,6 +949,7 @@ async function boot(): Promise<void> {
       ...(config.memoryMiB > 0 ? { memoryMiB: config.memoryMiB } : {}),
       memoryFallbackMiB: config.memoryFallbackMiB,
       ...(config.zram ? { zram: true } : {}),
+      jit: config.jit,
       consoleSize: { cols: term.cols, rows: term.rows },
       onProgress,
       log: (line: string) => log(line),
@@ -576,23 +963,36 @@ async function boot(): Promise<void> {
     return;
   }
 
-  vm.onOutput((bytes) => term.write(bytes));
+  kernelStartedAt = performance.now();
+  setBootPhase("kernel");
+  vm.onOutput((bytes) => {
+    const text = cleanConsole(new TextDecoder().decode(bytes));
+    if (/\/init|OpenRC|Welcome to|login:/i.test(text)) setBootPhase("userland");
+    if (!guestReadySent && readyDetector.push(bytes)) markGuestReady("prompt");
+    queueOutput(bytes);
+  });
   refit();
   const stats = api.stats();
   startTimers();
   post({ type: "running", ms: Math.round(performance.now() - t0), stats, distro: config.distro, image: (vm as unknown as { distro?: { image?: string; name?: string } }).distro ?? null, network: !!net });
+  readyFallback = setTimeout(() => markGuestReady("timeout"), 120000);
   term.focus();
 
   const result = await vm.exited;
   const r = result as unknown as { code?: number; kind?: string; reason?: string };
-  term.write(`\r\n${DIM}[machine ${r.kind ?? "stopped"}${r.code !== undefined ? `, code ${r.code}` : ""}]${OFF}\r\n`);
+  queueOutput(`\r\n${DIM}[machine ${r.kind ?? "stopped"}${r.code !== undefined ? `, code ${r.code}` : ""}]${OFF}\r\n`);
+  await waitForOutputDrain();
   stopTimers();
   post({ type: "exited", code: r.code ?? null, kind: r.kind ?? null, reason: r.reason ?? null });
   vm = null;
+  clearOutputQueue();
+  net?.close?.();
 }
 
 window.addEventListener("error", (e) => post({ type: "log", line: `[page] error: ${e.message}` }));
 window.addEventListener("unhandledrejection", (e) => post({ type: "log", line: `[page] unhandled: ${String((e.reason as Error)?.message ?? e.reason)}` }));
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sendHeartbeat(); });
+window.addEventListener("pagehide", sendHeartbeat);
 
 post({ type: "loaded" });
 void boot();

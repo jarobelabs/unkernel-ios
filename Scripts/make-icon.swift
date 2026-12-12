@@ -1,4 +1,5 @@
 #!/usr/bin/env swift
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Draws the app icon: a ">_" prompt on a deep teal-to-navy gradient, 1024x1024,
 // opaque (App Store icons may not have alpha).
 //

@@ -5,6 +5,14 @@ options:
     iOS: "27.0"
   createIntermediateGroups: true
 
+# Crash reports and shake-to-report user feedback (App/Sources/Telemetry).
+# Linked to the app target only: the unit tests compile App/Sources/Core,
+# which never imports Sentry.
+packages:
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 8.57.3
+
 settings:
   base:
     SWIFT_VERSION: "6.2"
@@ -35,9 +43,18 @@ targets:
       - path: App/Resources/Licenses
         type: folder
         buildPhase: resources
+    dependencies:
+      - package: Sentry
+        product: Sentry
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.jarobe.unkernel
+        # Empty = Sentry stays off (local builds, the CI test job). The publish
+        # job passes the SENTRY_DSN repo secret on the xcodebuild archive line.
+        # Never commit a DSN here or anywhere else.
+        SENTRY_DSN: ""
+        POSTHOG_API_KEY: ""
+        POSTHOG_HOST: ""
         PRODUCT_NAME: Unkernel
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -48,7 +65,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
-        ITSAppUsesNonExemptEncryption: false
+        SentryDSN: $(SENTRY_DSN)
+        PostHogAPIKey: $(POSTHOG_API_KEY)
+        PostHogHost: $(POSTHOG_HOST)
         # The guest's own TCP connections go out through Network.framework
         # (NativeNetwork); a guest program may reach hosts on the local network.
         NSLocalNetworkUsageDescription: Programs you run in the Linux virtual machine (ssh, curl, git) can connect to computers on your local network.
@@ -76,6 +95,15 @@ targets:
     sources:
       - Tests/UnkernelTests
       - App/Sources/Core
+      # The bundled license texts, package manifests and build-info.json, so
+      # the tests read exactly what the app ships (PackageManifestTests).
+      - path: App/Resources/Licenses
+        type: folder
+        buildPhase: resources
+      - path: App/Web/build-info.json
+        buildPhase: resources
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

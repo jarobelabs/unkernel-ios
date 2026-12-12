@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import SwiftUI
 
 struct ContentView: View {
     @Environment(VMController.self) private var vm
     @Environment(AppSettings.self) private var settings
+    @State private var showMachines = false
     @State private var showSettings = false
     @State private var showRebootConfirm = false
     @State private var toast: String?
@@ -11,12 +14,19 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 Theme.terminalBackground.ignoresSafeArea()
-                if case let .unsupported(problems) = vm.phase {
+                if vm.machines.active == nil {
+                    ContentUnavailableView {
+                        Label("No Machine Selected", systemImage: "desktopcomputer")
+                    } description: {
+                        if let error = vm.machines.loadError { Text(error) }
+                    } actions: {
+                        Button("Open Machines") { showMachines = true }
+                    }
+                } else if case let .unsupported(problems) = vm.phase {
                     UnsupportedView(problems: problems, showSettings: $showSettings)
                 } else {
                     TerminalContainer(hostView: vm.hostView)
                         .ignoresSafeArea(.keyboard)
-                        .onAppear { vm.startIfNeeded() }
                     BootOverlay(openSettings: { showSettings = true })
                 }
                 if let toast {
@@ -30,7 +40,7 @@ struct ContentView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .navigationTitle("Unkernel")
+            .navigationTitle(vm.machines.active?.name ?? "Unkernel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.terminalBackground, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -38,6 +48,8 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView()
             }
+            .sheet(isPresented: $showMachines) { MachinesView() }
+            .machineErrorAlert(vm)
             .confirmationDialog("Restart the virtual machine?", isPresented: $showRebootConfirm, titleVisibility: .visible) {
                 Button("Restart", role: .destructive) { vm.reboot() }
             } message: {
@@ -47,6 +59,12 @@ struct ContentView: View {
             }
         }
         .onAppear { vm.startIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: .bugReportSent)) { _ in
+            show("Thanks, report sent")
+        }
+        .onChange(of: vm.notice) { _, notice in
+            if let notice { show(notice.text) }
+        }
     }
 
     @ToolbarContentBuilder
@@ -57,6 +75,9 @@ struct ContentView: View {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { showMachines = true } label: {
+                Label("Machines", systemImage: "desktopcomputer")
+            }
             if isTerminalVisible {
                 Button {
                     settings.decreaseFontSize()
@@ -86,6 +107,7 @@ struct ContentView: View {
                             show(result == .nothing ? "Nothing to copy" : "Copied screen")
                         }
                     } label: { Label("Copy Screen", systemImage: "text.viewfinder") }
+                    Button { vm.setSelectMode(true) } label: { Label("Select Text", systemImage: "selection.pin.in.out") }
                     Divider()
                     Button { vm.focusTerminal() } label: { Label("Show Keyboard", systemImage: "keyboard") }
                     Divider()
@@ -101,7 +123,7 @@ struct ContentView: View {
 
     private var isTerminalVisible: Bool {
         if case .unsupported = vm.phase { return false }
-        return true
+        return vm.machines.active != nil && !vm.transitioning
     }
 
     private func show(_ message: String) {

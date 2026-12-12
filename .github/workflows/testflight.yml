@@ -3,14 +3,15 @@ name: Unkernel iOS CI + TestFlight
 # Runner: the org-level self-hosted Mac mini (`patricks-mac-mini-1`), registered to
 # the jarobelabs org with labels [self-hosted, macOS, ARM64, mac-mini]. It sits in
 # the Default runner group with visibility "all", so every repo in the org can
-# target it — no per-repo runner registration. Xcode is selected on the machine
-# itself, so this workflow never runs `xcode-select`; it only prints the toolchain.
+# target it — no per-repo runner registration. Both jobs pin Xcode 27.2 with a
+# job-level DEVELOPER_DIR (/Applications/Xcode-27.2.app), so the runner's global
+# `xcode-select` (still Xcode 26.6 for other repos) is never changed.
 # The runner must have Xcode 27 (iOS 27 SDK) selected and an iOS 27 simulator
 # runtime installed: the deployment target is iOS 27.0, and App Store Connect
 # requires the iOS 27 SDK for uploads from April 2027. Both jobs enforce this
 # ("Require Xcode 27 / iOS 27 SDK") and fail with an error naming the runner.
 #
-#   test:    every push and pull request
+#   test:    pull requests, pushes to main, manual dispatch
 #   publish: push to main, or a manual dispatch with publish=true
 #            (provision -> archive -> export -> upload to TestFlight ->
 #            internal testers), needs: test. Same model as textvault-ios: Manual
@@ -21,8 +22,16 @@ name: Unkernel iOS CI + TestFlight
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
     inputs:
       publish:
@@ -35,9 +44,13 @@ on:
           - "true"
 
 concurrency:
-  # One run per ref; a newer push cancels an in-flight (including publishing) run.
+  # One run per branch; a newer push cancels an in-flight (including publishing) run.
   # One runner serves the whole org, so a superseded run must not hold it.
-  group: ios-${{ github.ref }}
+  # Keyed on the branch name (head_ref for PRs, ref_name otherwise), not
+  # github.ref, so a push and a pull_request run for the same branch share one
+  # group instead of running side by side (refs/heads/x vs refs/pull/N/merge).
+  # Pushes to main resolve to ios-main.
+  group: ios-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -47,6 +60,17 @@ jobs:
   test:
     name: Test (iOS Simulator)
     runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
+    # One physical Mac mini hosts two runner directories, and two simulator UI
+    # test sessions at once make xctest time out "while preparing to run tests".
+    # This group serialises test jobs across all refs of this repo.
+    # Limits: concurrency groups are per repo (other repos' jobs are not
+    # serialised), and a group holds one running + one pending job, so a newer
+    # queued test job cancels an older pending one.
+    concurrency:
+      group: mac-mini-simulator
+      cancel-in-progress: false
     # The committed web build (~18 MB: kernel wasm + Alpine image) makes checkout slower.
     timeout-minutes: 30
     steps:
@@ -83,6 +107,11 @@ jobs:
           if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
             find "$GITHUB_WORKSPACE/.build" -depth -delete
           fi
+          # Internal-disk test copies left by cancelled test jobs (see "Create test simulator").
+          if [[ -d "$HOME/Library/Caches/unkernel-ci" ]]; then
+            find "$HOME/Library/Caches/unkernel-ci" -mindepth 1 -maxdepth 1 -mmin +180 \
+              -exec rm -rf {} + 2>/dev/null || true
+          fi
           df -h / | tail -1
 
       - name: Show Xcode version
@@ -92,7 +121,7 @@ jobs:
 
       # The deployment target is iOS 27.0, and App Store Connect requires the
       # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
-      # here (no xcode-select, no sudo), so fail clearly if it is too old.
+      # here (DEVELOPER_DIR, no xcode-select, no sudo), so fail clearly if it is too old.
       - name: Require Xcode 27 / iOS 27 SDK
         run: |
           set -euo pipefail
@@ -103,7 +132,7 @@ jobs:
           sdk_major="${sdk_version%%.*}"
           if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
             || (( xcode_major < 27 || sdk_major < 27 )); then
-            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27 on the mac-mini and select it there with xcode-select; this workflow does not switch Xcode."
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27.2 at /Applications/Xcode-27.2.app (DEVELOPER_DIR in this workflow points there)."
             exit 1
           fi
 
@@ -120,10 +149,14 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      # App/Web is built by Scripts/build-web.sh and committed, so CI needs no
-      # Node or network for it; this only checks the committed files are intact.
+      # App/Web is built by Scripts/build-web.sh and committed; this check does
+      # not rebuild it. The following step installs Node packages and tests the
+      # source-side bridge logic independently.
       - name: Verify committed web build
         run: cd App/Web && shasum -a 256 -c SHA256SUMS
+
+      - name: Test web bridge logic
+        run: cd web && npm ci && npm test
 
       - name: Test CI signing scripts
         run: python3 -m unittest discover -s Scripts -p 'test_*.py'
@@ -183,6 +216,17 @@ jobs:
           echo "runtime=$runtime device_type=$device_type"
           udid="$(xcrun simctl create "Unkernel CI ${GITHUB_RUN_ID}" "$device_type" "$runtime")"
           echo "CI_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          # Simulator tests run from a copy of the checkout on the internal disk.
+          # The runner work folder is on /Volumes/Projects (an external drive),
+          # and since the Mac mini rebooted every open() a simulator process
+          # makes on that volume blocks forever (host processes are fine), so
+          # the unit test runner "timed out while preparing to run tests" and
+          # tests that read committed files hung. The UI test runner is
+          # installed into the simulator, which is why it alone still passed.
+          ci_root="$HOME/Library/Caches/unkernel-ci/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          echo "CI_SRC=$ci_root/src" >> "$GITHUB_ENV"
+          echo "CI_DERIVED_DATA=$ci_root/DerivedData" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
 
@@ -190,16 +234,77 @@ jobs:
       # types, geometry, distros, settings) and UnkernelUITests (rotation with
       # the keyboard bar, ~50 s, DEBUG -UKForceTerminal bypass). CODE_SIGNING_ALLOWED=NO:
       # a simulator test build neither has nor needs a provisioning profile.
+      # Build once, then run the tests without rebuilding so a retry is cheap.
+      #
+      # -collect-test-diagnostics never: when anything goes wrong, xcodebuild
+      # otherwise collects a sysdiagnose-style bundle from the simulator, and on
+      # this runner that hangs for 600 s ("Failure collecting diagnostics from
+      # simulator") before reporting. The test result itself is unchanged: a
+      # failing test or a runner error still fails the step.
+      #
+      # One retry, only for the runner failing to start ("timed out while
+      # preparing to run tests" / "never began executing tests"), which happens
+      # when another simulator session on this shared Mac is busy. A real test
+      # failure (any "with N failures", N > 0) is never retried.
       - name: Build and test
+        timeout-minutes: 25
         run: |
           set -euo pipefail
-          xcodebuild test \
+          mkdir -p "$CI_SRC"
+          rsync -a --delete --exclude .git --exclude .build --exclude Unkernel.xcodeproj \
+            "$GITHUB_WORKSPACE/" "$CI_SRC/"
+          cd "$CI_SRC"
+          xcodegen generate
+          xcodebuild build-for-testing \
             -project Unkernel.xcodeproj \
             -scheme Unkernel \
             -destination "platform=iOS Simulator,id=$CI_SIMULATOR_UDID" \
-            -derivedDataPath .build \
-            -parallel-testing-enabled NO \
+            -derivedDataPath "$CI_DERIVED_DATA" \
             CODE_SIGNING_ALLOWED=NO
+
+          run_tests() {
+            local log="$RUNNER_TEMP/tests-$1.log"
+            rm -rf "$RUNNER_TEMP/tests-$1.xcresult"
+            set +e
+            xcodebuild test-without-building \
+              -project Unkernel.xcodeproj \
+              -scheme Unkernel \
+              -destination "platform=iOS Simulator,id=$CI_SIMULATOR_UDID" \
+              -derivedDataPath "$CI_DERIVED_DATA" \
+              -parallel-testing-enabled NO \
+              -collect-test-diagnostics never \
+              -resultBundlePath "$RUNNER_TEMP/tests-$1.xcresult" \
+              CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            return "$rc"
+          }
+
+          for attempt in 1 2; do
+            if run_tests "$attempt"; then
+              xcrun xcresulttool get test-results summary \
+                --path "$RUNNER_TEMP/tests-$attempt.xcresult" --compact || true
+              exit 0
+            fi
+            log="$RUNNER_TEMP/tests-$attempt.log"
+            if grep -qE 'with [1-9][0-9]* failures? |✘ Test run with' "$log"; then
+              echo "::error::Tests failed (attempt $attempt)."
+              exit 1
+            fi
+            if ! grep -qE 'timed out while preparing to run tests|never began executing tests' "$log"; then
+              echo "::error::xcodebuild failed for a reason other than the test runner failing to start."
+              exit 1
+            fi
+            if [[ "$attempt" == 2 ]]; then
+              echo "::error::The test runner failed to start twice."
+              exit 1
+            fi
+            echo "::warning::The test runner failed to start; erasing the simulator and retrying once."
+            xcrun simctl shutdown "$CI_SIMULATOR_UDID" || true
+            xcrun simctl erase "$CI_SIMULATOR_UDID"
+            xcrun simctl boot "$CI_SIMULATOR_UDID"
+            xcrun simctl bootstatus "$CI_SIMULATOR_UDID" -b
+          done
 
       - name: Delete test simulator
         if: always()
@@ -208,6 +313,10 @@ jobs:
           if [[ -n "${CI_SIMULATOR_UDID:-}" ]]; then
             xcrun simctl shutdown "$CI_SIMULATOR_UDID" || true
             xcrun simctl delete "$CI_SIMULATOR_UDID" || true
+          fi
+          rm -rf "$RUNNER_TEMP"/tests-*.xcresult "$RUNNER_TEMP"/tests-*.log
+          if [[ -n "${CI_ROOT:-}" && -d "$CI_ROOT" ]]; then
+            find "$CI_ROOT" -depth -delete
           fi
           if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
             find "$GITHUB_WORKSPACE/.build" -depth -delete
@@ -222,6 +331,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, mac-mini]
     timeout-minutes: 90
     env:
+      DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       # The raw .p8 (PEM text), NOT base64. Written verbatim below.
@@ -239,7 +349,7 @@ jobs:
 
       # The deployment target is iOS 27.0, and App Store Connect requires the
       # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
-      # here (no xcode-select, no sudo), so fail clearly if it is too old.
+      # here (DEVELOPER_DIR, no xcode-select, no sudo), so fail clearly if it is too old.
       - name: Require Xcode 27 / iOS 27 SDK
         run: |
           set -euo pipefail
@@ -250,7 +360,7 @@ jobs:
           sdk_major="${sdk_version%%.*}"
           if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
             || (( xcode_major < 27 || sdk_major < 27 )); then
-            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27 on the mac-mini and select it there with xcode-select; this workflow does not switch Xcode."
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27.2 at /Applications/Xcode-27.2.app (DEVELOPER_DIR in this workflow points there)."
             exit 1
           fi
 
@@ -364,11 +474,26 @@ jobs:
       - name: Probe CI signing keychain
         run: Scripts/ci_keychain.sh probe
 
+      # SENTRY_DSN (repo secret, Sentry project jarobe/unkernel-ios) turns on
+      # crash reports and shake-to-report in the TestFlight build. Unset = the
+      # build ships with reporting off; the test job never has it.
       - name: Archive (Release, Apple Distribution)
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
         run: |
           set -euo pipefail
           BUILD_NUMBER="$(git rev-list --count HEAD)"
           echo "Build number: $BUILD_NUMBER"
+          if [[ -z "${SENTRY_DSN:-}" ]]; then
+            echo "::warning::SENTRY_DSN is not set: this build ships with crash reports and shake-to-report off."
+          fi
+          if [[ -z "${POSTHOG_API_KEY:-}" || -z "${POSTHOG_HOST:-}" ]]; then
+            echo "::warning::POSTHOG_API_KEY or POSTHOG_HOST is not set: this build ships with anonymous usage events off."
+          elif [[ "${POSTHOG_HOST}" != https://* ]]; then
+            echo "::warning::POSTHOG_HOST is not HTTPS: this build ships with anonymous usage events off."
+          fi
           for attempt in 1 2 3; do
             Scripts/ci_keychain.sh assert
             rm -rf "$RUNNER_TEMP/Unkernel.xcarchive"
@@ -381,6 +506,9 @@ jobs:
               -archivePath "$RUNNER_TEMP/Unkernel.xcarchive" \
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              SENTRY_DSN="${SENTRY_DSN:-}" \
+              POSTHOG_API_KEY="${POSTHOG_API_KEY:-}" \
+              POSTHOG_HOST="${POSTHOG_HOST:-}" \
               DEVELOPMENT_TEAM=93ULHT2WRG \
               OTHER_CODE_SIGN_FLAGS="--keychain $CI_SIGNING_KEYCHAIN" \
               -allowProvisioningUpdates \

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Unit tests for TestFlight publish signing helpers (no certs, no keychain, no network)."""
 
 from __future__ import annotations
