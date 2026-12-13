@@ -6,7 +6,7 @@ import UIKit
 /// own window:
 ///
 ///   web view (safe area top/sides)  ─ bottom pinned to ─▶ bar top
-///   bar (safe area sides)           ─ bottom pinned to ─▶ keyboardLayoutGuide.top
+///   bar                             ─ bottom pinned to ─▶ keyboard boundary
 ///
 /// The bar has height 0 and is hidden unless a software keyboard is up, so the
 /// terminal always ends just above the keyboard (or the screen's safe area).
@@ -24,7 +24,9 @@ final class TerminalHostView: UIView {
     }
 
     private var barHeight: NSLayoutConstraint!
-    private var keyboardOverlap: CGFloat = 0
+    private var guideBottom: NSLayoutConstraint!
+    private var frameBottom: NSLayoutConstraint!
+    private var keyboardScreenFrame: CGRect?
     private var lastSettledSize: CGSize = .zero
     private var settleWork: DispatchWorkItem?
 
@@ -38,10 +40,12 @@ final class TerminalHostView: UIView {
         keyboardLayoutGuide.usesBottomSafeArea = true
         keyboardLayoutGuide.followsUndockedKeyboard = true
         barHeight = bar.heightAnchor.constraint(equalToConstant: 0)
+        guideBottom = bar.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor)
+        frameBottom = bar.bottomAnchor.constraint(equalTo: topAnchor)
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            guideBottom,
             barHeight,
         ])
         bar.isHidden = true
@@ -81,23 +85,64 @@ final class TerminalHostView: UIView {
     // MARK: - Keyboard
 
     @objc private func keyboardFrameChanged(_ note: Notification) {
-        let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-        let bounds = window.map { convert(self.bounds, to: $0.screen.coordinateSpace) } ?? .null
-        keyboardOverlap = TerminalGeometry.keyboardOverlap(keyboardFrame: frame, bounds: bounds)
+        if let screen = note.object as? UIScreen, let window, screen !== window.screen { return }
+        keyboardScreenFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
         updateBar(animated: true)
     }
 
     @objc private func keyboardWillHide(_ note: Notification) {
-        keyboardOverlap = 0
+        if let screen = note.object as? UIScreen, let window, screen !== window.screen { return }
+        keyboardScreenFrame = nil
         updateBar(animated: true)
     }
 
     private func updateBar(animated: Bool) {
-        let visible = TerminalGeometry.accessoryBarVisible(keyboardOverlap: keyboardOverlap, forced: forceBarVisible)
-        let height = visible ? KeyboardAccessoryBar.height : 0
-        guard barHeight.constant != height || bar.isHidden == visible else { return }
+        let keyboardFrame = keyboardScreenFrame.flatMap { frame in
+            window.map { convert(frame, from: $0.screen.coordinateSpace) }
+        }
+        let overlap = TerminalGeometry.keyboardOverlap(keyboardFrame: keyboardFrame, bounds: bounds)
+        let visible = TerminalGeometry.accessoryBarVisible(keyboardOverlap: overlap, forced: forceBarVisible)
+        var height = visible ? KeyboardAccessoryBar.height : 0
+        var boundary: CGFloat?
+
+        if traitCollection.userInterfaceIdiom == .phone, bounds.width > bounds.height {
+            let safeArea = bounds.inset(by: safeAreaInsets)
+            let guideTop = keyboardLayoutGuide.layoutFrame.minY
+            let terminalHeight = TerminalGeometry.preferredLandscapeTerminalHeight
+            if let keyboardFrame, overlap >= TerminalGeometry.softwareKeyboardMinHeight,
+               keyboardFrame.minY > safeArea.minY {
+                // During rotation the guide can end up near the top of the host.
+                // Use the keyboard intersection once its end frame is in place.
+                boundary = min(safeArea.maxY, bounds.intersection(keyboardFrame).minY)
+            } else if guideTop < safeArea.minY + terminalHeight {
+                // Until the guide or end frame settles, keep the terminal
+                // usable with a boundary inside the host's safe area.
+                boundary = min(safeArea.maxY, safeArea.minY + terminalHeight + height)
+            }
+            if visible {
+                height = TerminalGeometry.landscapeBarHeight(
+                    availableHeight: (boundary ?? guideTop) - safeArea.minY,
+                    preferredHeight: KeyboardAccessoryBar.height,
+                    compactHeight: KeyboardAccessoryBar.keyHeight
+                )
+            }
+        }
+
+        let bottomConstant = boundary.map { $0 - bounds.minY }
+        let hidden = height == 0
+        guard barHeight.constant != height || bar.isHidden != hidden
+            || frameBottom.isActive != (bottomConstant != nil)
+            || (bottomConstant.map { $0 != frameBottom.constant } ?? false) else { return }
+        if let bottomConstant {
+            guideBottom.isActive = false
+            frameBottom.constant = bottomConstant
+            frameBottom.isActive = true
+        } else {
+            frameBottom.isActive = false
+            guideBottom.isActive = true
+        }
         barHeight.constant = height
-        bar.isHidden = !visible
+        bar.isHidden = hidden
         if animated, window != nil {
             UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
         }
@@ -107,6 +152,7 @@ final class TerminalHostView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateBar(animated: false)
         guard let size = webView?.bounds.size else { return }
         guard TerminalGeometry.isUsable(size), size != lastSettledSize else { return }
         // A held arrow key must not keep firing across a rotation.
