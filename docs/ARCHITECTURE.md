@@ -43,7 +43,7 @@ SwiftUI (ContentView, Settings, Acknowledgements, UnsupportedView, BootOverlay)
    │  @Observable VMController  ── phase, ctrl state, diagnostics, log
    ▼
 TerminalHostView ── TerminalWebView (WKWebView, ⌘ shortcuts)
-   │                 KeyboardAccessoryBar (our view, pinned to keyboardLayoutGuide)
+   │                 KeyboardAccessoryBar (our view, above the keyboard)
    │  unkernel://app/index.html
    │                                   NativeNetwork (NWConnection per guest TCP
    │                                   connection, getaddrinfo) ⇄ web/src/nativenet.ts
@@ -197,9 +197,12 @@ transport-independent for that reason. DEBUG builds accept
   toggle: one-finger drags select instead of scrolling), Copy (enabled while
   there is a selection), Paste (a system `UIPasteControl`, so no "Allow Paste"
   alert), and hide keyboard. It is a plain view in our own window, pinned to
-  `keyboardLayoutGuide`, and shown only above a software keyboard (hidden with
-  a hardware keyboard). It has no gesture recognizers: key repeat uses
-  `touchDown` / `touchUp*` / `touchCancel` with a timer that stops on rotation,
+  the keyboard boundary, and shown only above a software keyboard (hidden with
+  a hardware keyboard). The host uses `keyboardLayoutGuide` in portrait and on
+  iPad. In iPhone landscape it uses the keyboard frame's intersection with the
+  host when available and trims the bar's vertical padding to reserve a
+  44-point terminal touch area when space allows. It has no gesture recognizers.
+  Key repeat uses `touchDown` / `touchUp*` / `touchCancel` with a timer that stops on rotation,
   hide, window change and deinit. **WebKit's own form bar (‹ › ✓) still shows
   between our bar and the keyboard on iPhone.** No public API hides it, and the
   private class swap that used to hide it was removed (see below).

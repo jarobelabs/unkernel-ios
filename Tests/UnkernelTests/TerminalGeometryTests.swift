@@ -47,4 +47,12 @@ final class TerminalGeometryTests: XCTestCase {
         XCTAssertFalse(TerminalGeometry.accessoryBarVisible(keyboardOverlap: 0))
         XCTAssertTrue(TerminalGeometry.accessoryBarVisible(keyboardOverlap: 0, forced: true))
     }
+
+    func testLandscapeBarReservesTerminalTouchArea() {
+        XCTAssertEqual(TerminalGeometry.landscapeBarHeight(availableHeight: 120, preferredHeight: 48, compactHeight: 36), 48)
+        XCTAssertEqual(TerminalGeometry.landscapeBarHeight(availableHeight: 84, preferredHeight: 48, compactHeight: 36), 40)
+        XCTAssertEqual(TerminalGeometry.landscapeBarHeight(availableHeight: 80, preferredHeight: 48, compactHeight: 36), 36)
+        XCTAssertEqual(TerminalGeometry.landscapeBarHeight(availableHeight: 64, preferredHeight: 48, compactHeight: 36), 36)
+        XCTAssertEqual(TerminalGeometry.landscapeBarHeight(availableHeight: 63, preferredHeight: 48, compactHeight: 36), 0)
+    }
 }
