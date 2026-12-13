@@ -180,6 +180,7 @@ final class PasteReceiver: UIResponder {
 /// touchCancel.
 final class KeyboardAccessoryBar: UIView {
     static let height: CGFloat = 48
+    static let keyHeight: CGFloat = 36
 
     var onKey: ((TerminalKey) -> Void)?
     var onSelectToggle: (() -> Void)?
@@ -325,7 +326,7 @@ final class KeyboardAccessoryBar: UIView {
         let control = UIPasteControl(configuration: config)
         control.accessibilityIdentifier = "key-paste"
         control.translatesAutoresizingMaskIntoConstraints = false
-        control.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        control.heightAnchor.constraint(equalToConstant: Self.keyHeight).isActive = true
         control.widthAnchor.constraint(equalToConstant: 44).isActive = true
         return control
     }
@@ -348,7 +349,7 @@ final class KeyboardAccessoryBar: UIView {
         button.accessibilityLabel = label
         button.accessibilityIdentifier = identifier
         // Buttons never take focus from the terminal's text input.
-        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        button.heightAnchor.constraint(equalToConstant: Self.keyHeight).isActive = true
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         return button
     }
