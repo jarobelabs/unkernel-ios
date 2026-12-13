@@ -201,7 +201,7 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
 
 Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
 
-- **`test`**, on eligible pull requests and pushes to `main`, and manual runs: fetch the
+- **`test`**, on pushes to `main` and manual runs: fetch the
   distro images, generate the project, verify the web bundle checksums, run the
   signing-script tests, then build and test on a per-run simulator from a copy
   of the checkout on the internal disk. One run per branch, and simulator jobs
@@ -209,7 +209,8 @@ Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
 - **`publish`**, on eligible pushes to `main` (or a manual run with `publish=true`):
   manual Apple Distribution signing from an isolated keychain, archive in
   Release with the build number set to the commit count, export and upload to
-  TestFlight, then add the build to every internal group.
+  TestFlight, then add the build to internal groups if the
+  `TESTFLIGHT_TESTER_EMAIL` repository variable is set.
 
 CI never submits to App Review. Full workflow notes are in
 [docs/RELEASING.md](docs/RELEASING.md).

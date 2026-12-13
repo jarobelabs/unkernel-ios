@@ -62,8 +62,9 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'
 (cd web && npm ci && npm test)      # web unit tests; not run in CI
 ```
 
-CI runs the first two test commands (not the web tests). A PR test run takes
-about 2.5 minutes on the Mac mini once the runner is healthy.
+Fork PRs cannot run on the self-hosted runners. The Mac mini runs the Xcode
+and Python tests on pushes to `main` and manual dispatches. Run the checks
+locally before opening a PR.
 
 ## Documentation
 

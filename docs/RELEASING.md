@@ -17,11 +17,12 @@ Related: [Contributing](CONTRIBUTING.md) · [App Store](APP_STORE.md) · [Teleme
 ## Pipeline at a glance
 
 1. A change lands on `main` by pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-2. `test` runs on the self-hosted Mac mini on PRs and pushes to `main`. Changes
-   limited to `site/**`, `docs/**` or Markdown files skip the workflow.
-3. On an eligible push to `main`, `publish` archives, signs, uploads to TestFlight
-   and adds the build to every internal group. Manual runs can publish with
-   `publish=true`.
+2. `test` runs on the self-hosted Mac mini on pushes to `main` and manual
+   dispatches. Changes limited to `site/**`, `docs/**` or Markdown files skip
+   the workflow.
+3. On an eligible push to `main`, `publish` archives, signs, uploads to
+   TestFlight. It adds the build to internal groups if `TESTFLIGHT_TESTER_EMAIL`
+   is set. Manual runs can publish with `publish=true`.
 4. Nothing is ever submitted to App Review by CI. Submission is a manual step
    that needs the owner's explicit yes.
 
@@ -40,7 +41,7 @@ are in `Scripts/` (Python):
 | `distribute_testflight.py` | Waits for processing and adds the build to every internal TestFlight group |
 | `test_ci_signing.py` | Unit tests (no certs, keychain or network): `python3 -m unittest discover -s Scripts -p 'test_*.py'` |
 
-- **test** (PRs and pushes to `main`; test jobs are serialised machine-wide
+- **test** (pushes to `main` and manual dispatches; test jobs are serialised machine-wide
   through the `mac-mini-simulator` concurrency group): reclaim disk (the runner's disk is nearly full),
   run `Scripts/fetch-distros.sh` (debian.erofs) and `xcodegen generate`, verify
   the `App/Web` checksums (which include debian.erofs), run the signing-script
@@ -57,7 +58,8 @@ are in `Scripts/` (Python):
      `SENTRY_DSN` comes from the repo secret.
   5. Export with the generated manual exportOptions (`destination: upload`),
      which uploads to TestFlight.
-  6. Run `distribute_testflight.py --bundle-id dev.jarobe.unkernel`.
+  6. Run `distribute_testflight.py` using the `TESTFLIGHT_TESTER_EMAIL` repository
+     variable. If it is empty, the distribution step is skipped.
   7. Clean up the key, keychain, venv and DerivedData.
 
 Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
@@ -83,7 +85,7 @@ The committed `exportOptions.plist` (the same as textvault's) is only for local
   Today the mini has **Xcode 26.6**, which is why the iOS 27 deployment-target
   change (PR 3, JAR-328) is blocked: it needs Xcode 27 installed side by side.
 - **Concurrency.** `concurrency: ios-<branch>` with cancel-in-progress means one
-  run per branch (a push and its pull_request run share one group), and
+  run per branch, and
   `mac-mini-simulator` serialises the simulator test jobs of this repo. A newer
   push cancels an older in-flight run, including a publishing one.
 - **External-drive simulator hang.** See [Troubleshooting](../README.md#troubleshooting).
@@ -101,8 +103,8 @@ The committed `exportOptions.plist` (the same as textvault's) is only for local
 
 ## Public-repo caveat
 
-Every job, including `test` on `pull_request`, runs on the self-hosted runner.
-That must change before the repository goes public. See
+Fork PRs cannot run on self-hosted runners. The workflows on the Mac mini
+accept only pushes to `main` and manual dispatches. See
 [pre-public-checklist.md](pre-public-checklist.md).
 
 ## Local build and the web bundle
