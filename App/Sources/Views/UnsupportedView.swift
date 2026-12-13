@@ -2,9 +2,10 @@
 
 import SwiftUI
 
-/// Shown instead of the terminal when this WebKit cannot run unkernel: it
-/// needs WebAssembly JSPI (WebAssembly.Suspending), which Safari and WKWebView
-/// have from iOS / iPadOS 27.
+/// Defensive fallback, shown instead of the terminal if this WebKit cannot run
+/// unkernel: it needs WebAssembly JSPI (WebAssembly.Suspending). The
+/// deployment target is iOS / iPadOS 27, whose WebKit ships JSPI, so this
+/// should never appear on a supported OS.
 struct UnsupportedView: View {
     let problems: [String]
     @Binding var showSettings: Bool
@@ -17,14 +18,14 @@ struct UnsupportedView: View {
                     .foregroundStyle(Theme.accent)
                     .padding(.top, 40)
                     .accessibilityHidden(true)
-                Text("Requires iOS 27 or later")
+                Text("This device's WebKit can't run Unkernel")
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
-                Text("Unkernel runs a real Linux kernel compiled to WebAssembly. It needs WebAssembly JavaScript Promise Integration (JSPI), which WebKit supports starting with \(UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS") 27.")
+                Text("Unkernel runs a real Linux kernel compiled to WebAssembly. It needs WebAssembly JavaScript Promise Integration (JSPI), which this device's WebKit doesn't report.")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Text("This device runs \(UIDevice.current.systemName) \(UIDevice.current.systemVersion). Update in Settings › General › Software Update, then open Unkernel again.")
+                Text("This is unexpected on \(UIDevice.current.systemName) \(UIDevice.current.systemVersion). Make sure you have the latest update, restart Unkernel, and check Diagnostics below for details.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
