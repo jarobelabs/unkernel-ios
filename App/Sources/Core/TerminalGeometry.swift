@@ -16,6 +16,16 @@ enum TerminalGeometry {
     /// Software keyboards are taller than this; a hardware keyboard leaves at
     /// most the shortcut / candidate bar (or nothing) on screen.
     static let softwareKeyboardMinHeight: CGFloat = 120
+    static let preferredLandscapeTerminalHeight: CGFloat = 44
+
+    /// Trim vertical padding first. Keep the compact key row while there is
+    /// still room for a terminal touch area, even below the 44-point target.
+    static func landscapeBarHeight(availableHeight: CGFloat, preferredHeight: CGFloat, compactHeight: CGFloat) -> CGFloat {
+        let minimumTerminalHeight: CGFloat = 28
+        guard availableHeight >= minimumTerminalHeight + compactHeight else { return 0 }
+        let remaining = availableHeight - preferredLandscapeTerminalHeight
+        return min(preferredHeight, max(compactHeight, remaining))
+    }
 
     struct Size: Equatable, Sendable {
         var cols: Int
