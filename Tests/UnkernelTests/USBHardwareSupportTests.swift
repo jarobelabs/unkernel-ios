@@ -5,7 +5,7 @@ import XCTest
 final class USBHardwareSupportTests: XCTestCase {
     func testMSeriesIPads() {
         for machine in ["iPad13,4", "iPad13,11", "iPad13,16", "iPad14,3", "iPad14,11",
-                        "iPad15,3", "iPad16,3", "iPad16,6", "iPad17,1"] {
+                        "iPad15,3", "iPad16,3", "iPad16,6", "iPad16,11", "iPad17,1", "iPad17,4"] {
             XCTAssertTrue(USBHardwareSupport.supportsDriverKit(machine: machine), machine)
         }
     }
@@ -17,7 +17,7 @@ final class USBHardwareSupportTests: XCTestCase {
 
     func testASeriesIPads() {
         for machine in ["iPad8,1", "iPad11,6", "iPad12,1", "iPad13,1", "iPad13,18", "iPad14,1",
-                        "iPad15,7", "iPad16,1"] {
+                        "iPad15,7", "iPad16,1", "iPad16,2", "iPad19,1", "iPad19,2"] {
             XCTAssertFalse(USBHardwareSupport.supportsDriverKit(machine: machine), machine)
         }
     }

@@ -11,13 +11,14 @@ nonisolated enum USBUnsupportedReason: Equatable, Sendable {
 /// Whether the hardware can run a DriverKit driver.
 nonisolated enum USBHardwareSupport {
     /// Every iPad from hardware generation 13 on that has an A-series chip
-    /// (identifiers and chips from Xcode's device_traits.db).
+    /// (identifiers and chips from Xcode 27.2's device_traits.db).
     static let aSeriesModels: Set<String> = [
         "iPad13,1", "iPad13,2",   // Air (4th gen), A14
         "iPad13,18", "iPad13,19", // iPad (10th gen), A14
         "iPad14,1", "iPad14,2",   // mini (6th gen), A15
         "iPad15,7", "iPad15,8",   // iPad (A16)
         "iPad16,1", "iPad16,2",   // mini (A17 Pro)
+        "iPad19,1", "iPad19,2",   // mini (A20 Pro)
     ]
 
     /// No public API reports the chip, so this goes by model identifier. It
