@@ -79,8 +79,76 @@ What is in `main` (each item is documented where linked):
 In progress, not in `main`: the first-launch
 Debian/Alpine chooser (JAR-318), Patrick's App Store Connect/privacy-policy
 update for anonymous product analytics, and a device verification pass for the
-iPad memory behaviour (JAR-342). Planned USB serial work
-(DriverKit, `lsusb`, `esptool`; JAR-338 to JAR-341) is exploratory.
+iPad memory behaviour (JAR-342). USB serial work is exploratory: the
+[driver](#usb-devices-driverkit) is here but not shipped, and the guest side
+(`lsusb`, `esptool`; JAR-340, JAR-341) is not started.
+
+## USB devices (DriverKit)
+
+Unkernel has a DriverKit driver for USB serial adapters and development boards,
+and an app-side API (`USBSerialManager`) to use it. **It is not in the builds we
+ship, and it has not run on hardware.** It needs Apple's DriverKit
+entitlements, requested in JAR-338; until they are granted it can be built
+unsigned but not installed. Connecting it to the Linux guest is later work
+(JAR-340, JAR-341).
+
+**Supported chips**
+
+| Chip | USB ID |
+| --- | --- |
+| Silicon Labs CP210x | `10c4:ea60` |
+| WCH CH340 | `1a86:7523` |
+| WCH CH9102 (CDC-ACM) | `1a86:55d4` |
+| Espressif USB JTAG/serial (CDC-ACM) | `303a:1001` |
+| FTDI FT232R, FT-X | `0403:6001`, `0403:6015` |
+| Any CDC-ACM device (interface class `0x02`, data `0x0A`) | see below |
+
+The driver matches a CDC-ACM device on its control interface (class `0x02`) and
+claims the data interface (class `0x0A`) itself. The entitlement we request
+lists only the vendors above, so CDC-ACM devices from other vendors also need a
+wider grant from Apple.
+
+**Requirements:** an iPad with an M-series chip. iPadOS does not run DriverKit
+drivers on iPhones or A-series iPads. Settings › USB Serial says whether the
+device lacks the chip or the build lacks the driver.
+
+**Activation** (a signed driver build): install the app, then turn the driver on
+in Settings › Unkernel › Drivers and plug in the adapter. iPadOS has no API that
+reports the switch, so until a device is detected the app says only that none
+has been.
+
+**Building with the driver.** It is opt-in, so normal builds and CI contain no
+driver extension, DriverKit entitlement or Settings bundle:
+
+```sh
+UK_DRIVERKIT=1 xcodegen generate
+xcodebuild -project Unkernel.xcodeproj -scheme Unkernel -configuration Release \
+  -destination 'generic/platform=iOS' build CODE_SIGNING_ALLOWED=NO
+Scripts/test-usb-protocol.sh   # protocol logic shared with the driver, on the Mac
+```
+
+[`project-driverkit.yml`](project-driverkit.yml) lists what the flag adds.
+
+**Hardware checks pending JAR-338.** None of these can be proven without a
+signed build on an M-series iPad:
+
+- The driver appears under Settings › Unkernel › Drivers and can be turned on.
+- Each chip above is matched; the app finds the driver by its name
+  (`UnkernelUSBDriver`) and may open it with the
+  `communicates-with-drivers` entitlement.
+- The extension loads under the file name `UnkernelUSB.dext` (Xcode's template
+  names a driver after its bundle identifier).
+- The CH340, a vendor-class device, is configured by `UnkernelUSBDevice`, after
+  which its interface matches.
+- For CDC-ACM devices, Apple's own driver does not claim the interfaces first.
+- Device details, bus and address match what a computer reports.
+- Each baud rate, data format, DTR and RTS behaves on each chip, including
+  resetting an ESP32 into its bootloader. CH34x clones without the usual
+  prescaler are not handled.
+- Sustained reads and writes lose and reorder nothing.
+- Unplugging during a read or write, closing the app, and switching the driver
+  off each end pending calls without a crash.
+- The user client runs on the driver's dispatch queue as intended.
 
 ## Memory
 
@@ -111,7 +179,9 @@ process limit. The full model and device checklist are in
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (4 MB), `build-info.json`, `SHA256SUMS`; plus **`debian.erofs` (78 MB, gitignored, fetched by `Scripts/fetch-distros.sh`)** |
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements, copies of `LICENSE` and `SOURCE-OFFER.md`, and the package manifests `debian-13-packages.tsv` / `alpine-3.24-packages.tsv` |
 | `web/` | TypeScript source of the page (`src/main.ts`, native network backend, paste, links, touch selection, terminal sizing) and its unit tests |
+| `Driver/` | The opt-in DriverKit USB serial driver; `Driver/Protocol/` is shared with its tests ([USB devices](#usb-devices-driverkit)) |
 | `Tests/UnkernelTests/` | Unit tests for the `Core` logic |
+| `Tests/USBProtocolTests/` | Host tests of the driver's protocol logic (`Scripts/test-usb-protocol.sh`) |
 | `Tests/UnkernelUITests/` | UI tests: rotation with the keyboard bar, clipboard, App Store screenshots |
 | `Scripts/` | Web bundle build, distro fetch, package manifests, App Store screenshots, and the CI signing and TestFlight scripts |
 | `.github/workflows/` | `testflight.yml` (test, publish), plus two manual read-only ASC diagnostics |
@@ -176,19 +246,21 @@ locally, no kernel). Other DEBUG-only launch arguments are listed in
 xcodebuild test -project Unkernel.xcodeproj -scheme Unkernel \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
+Scripts/test-usb-protocol.sh                              # USB driver protocol logic
 (cd web && npm ci && npm test)                            # web unit tests
 ```
 
 - **Unit tests** (`Tests/UnkernelTests`): asset server and ranges, MIME types,
   link policy, app links, memory policy (including the recovery step-down ladder), settings and keys,
   terminal geometry, telemetry policy and privacy manifest, feedback context,
-  distros and network helpers, and package manifests (which fail if a manifest no longer
+  distros and network helpers, the USB serial manager and port against a fake
+  driver, and package manifests (which fail if a manifest no longer
   matches the bundled image).
 - **UI tests** (`Tests/UnkernelUITests`): `RotationTests` (every orientation three
   times with the keyboard bar in use, the regression test for the build 8 crash),
-  `ClipboardTests`, and `AppStoreScreenshots` (skips itself unless `UK_SHOT_DIR`
+  `ClipboardTests`, `USBSettingsTests`, and `AppStoreScreenshots` (skips itself unless `UK_SHOT_DIR`
   is set, so normal runs are unchanged). The UI tests use the DEBUG terminal-only mode.
-- **CI** runs the Xcode tests, the Python tests and
+- **CI** runs the Xcode tests, the Python tests, the USB protocol tests and
   `shasum -c App/Web/SHA256SUMS`. The `web/` tests are not run in CI.
 - **Not covered by automation:** a real boot of Debian or Alpine (needs JSPI,
   which the iOS 26.x simulator lacks), real-device memory limits, and network
@@ -203,7 +275,7 @@ Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
 
 - **`test`**, on pushes to `main` and manual runs: fetch the
   distro images, generate the project, verify the web bundle checksums, run the
-  signing-script tests, then build and test on a per-run simulator from a copy
+  signing-script and USB protocol tests, then build and test on a per-run simulator from a copy
   of the checkout on the internal disk. One run per branch, and simulator jobs
   are serialised.
 - **`publish`**, on eligible pushes to `main` (or a manual run with `publish=true`):

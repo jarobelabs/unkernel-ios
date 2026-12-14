@@ -261,6 +261,41 @@ transport-independent for that reason. DEBUG builds accept
   version, license, source package) whose detail shows the selectable source
   URLs, parsed from the bundled TSV by `PackageManifest`.
 
+## USB serial (JAR-339)
+
+Opt-in (`UK_DRIVERKIT=1`, `project-driverkit.yml`) until Apple grants the
+entitlements (JAR-338). The user-facing side is in the README's "USB devices
+(DriverKit)".
+
+```
+USBSerialManager (@Observable: status, devices, events, open)
+  └ USBSerialTransport ── IOKitUSBSerialTransport   (driver builds, on device)
+       │                  UnsupportedUSBSerialTransport
+       └ USBSerialPort ── USBSerialDriverPort (actor) ── USBSerialChannel
+                                                           │ user client
+Driver/   UnkernelUSBUserClient ── UKSerialPort ── UnkernelUSBDriver ── USB
+          Protocol/ (descriptors, chip requests, baud, buffers, port state)
+```
+
+- `Core/` holds everything that needs no IOKit, so it is tested against a fake
+  transport and channel. The live classes in `App/Sources/USB/` only translate.
+- `Driver/Shared/UnkernelUSBABI.h` is the contract between app and driver. The
+  driver treats every argument as untrusted: the dispatch table fixes each
+  call's shape and the handlers check the values.
+- `Driver/Protocol/` is header-only C++ without DriverKit, compiled into the
+  driver and into `Tests/USBProtocolTests`. Its expected bytes follow the Linux
+  usb-serial and cdc-acm drivers and the CDC PSTN specification; no code is
+  copied from them.
+- The driver and its clients share one dispatch queue, so there are no locks.
+  A pending call is taken from its slot once, by completion, close or unplug.
+- Reads never block in a call: `WaitForData` completes when bytes are buffered,
+  then `Read` drains them. The driver only reads from USB while it has room.
+- iPadOS has no API for a driver's on/off state, so the live transport reports
+  "unknown" until a service appears. The M-series rule
+  (`Core/USBHardwareSupport.swift`) goes by model identifier and excludes the
+  known A-series iPads; add new A-series models there.
+- The iOS SDK ships IOKit headers but no Swift module, hence the bridging header.
+
 ## Rotation crash (TestFlight build 8) and the DEBUG bypass
 
 Build 8 aborted on an iPhone 17 Pro running iOS 27.3 after the device was
