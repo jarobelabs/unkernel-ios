@@ -6,6 +6,7 @@ import SwiftUI
 struct UnkernelApp: App {
     @State private var settings: AppSettings
     @State private var vm: VMController
+    @State private var usb: USBSerialManager
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -13,6 +14,9 @@ struct UnkernelApp: App {
         let vm = VMController(settings: settings, machines: MachineStore())
         _settings = State(initialValue: settings)
         _vm = State(initialValue: vm)
+        let usb = USBSerialManager(transport: USBSerialTransportFactory.make())
+        usb.start()
+        _usb = State(initialValue: usb)
 
         Telemetry.start(settings: settings)
         Analytics.start(settings: settings)
@@ -42,6 +46,7 @@ struct UnkernelApp: App {
             ContentView()
                 .environment(settings)
                 .environment(vm)
+                .environment(usb)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
                 .onChange(of: vm.phase) { old, new in
@@ -51,7 +56,10 @@ struct UnkernelApp: App {
                 }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { vm.enterBackground() }
+            if phase == .background {
+                vm.enterBackground()
+                usb.forgetActivation()
+            }
             let state = Self.stateName(phase)
             vm.updateAppState(state)
             Telemetry.record(.appLifecycle(state))

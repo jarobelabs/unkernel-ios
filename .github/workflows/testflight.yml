@@ -153,6 +153,9 @@ jobs:
       - name: Test CI signing scripts
         run: python3 -m unittest discover -s Scripts -p 'test_*.py'
 
+      - name: Test USB driver protocol logic
+        run: Scripts/test-usb-protocol.sh
+
       - name: Create test simulator
         run: |
           set -euo pipefail

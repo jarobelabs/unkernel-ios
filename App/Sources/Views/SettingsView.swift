@@ -96,6 +96,8 @@ struct SettingsView: View {
                     Text("With Keep Changes on, the root file system's changes and /data are saved in the app's storage and survive restarts; the setting applies at the next restart.")
                 }
 
+                USBSettingsSection()
+
                 Section("Diagnostics") {
                     if vm.environment.isEmpty {
                         Text("Not reported yet").foregroundStyle(.secondary)
