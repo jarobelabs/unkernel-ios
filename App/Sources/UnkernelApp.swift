@@ -10,7 +10,7 @@ struct UnkernelApp: App {
 
     init() {
         let settings = AppSettings()
-        let vm = VMController(settings: settings, machines: MachineStore())
+        let vm = VMController(settings: settings, machines: Self.makeMachineStore())
         _settings = State(initialValue: settings)
         _vm = State(initialValue: vm)
 
@@ -35,6 +35,18 @@ struct UnkernelApp: App {
                 unkernelVersion: BuildInfo.load(from: AppSchemeHandler.bundledWebRoot).unkernel
             )
         }
+    }
+
+    /// DEBUG builds accept `-UKCatalog <name>`: a throwaway machine catalog in
+    /// the temporary directory, so UI tests can see the first launch again.
+    private static func makeMachineStore() -> MachineStore {
+        #if DEBUG
+        if let name = UserDefaults.standard.string(forKey: "UKCatalog") {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            return MachineStore(url: directory.appendingPathComponent("machines.json"), library: directory)
+        }
+        #endif
+        return MachineStore()
     }
 
     var body: some Scene {

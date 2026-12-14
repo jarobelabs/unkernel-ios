@@ -11,6 +11,15 @@ struct ContentView: View {
     @State private var toast: String?
 
     var body: some View {
+        if vm.machines.needsDistroChoice {
+            // The terminal appears, and boots, once a distro is chosen.
+            DistroChooserView()
+        } else {
+            terminal
+        }
+    }
+
+    private var terminal: some View {
         NavigationStack {
             ZStack {
                 Theme.terminalBackground.ignoresSafeArea()

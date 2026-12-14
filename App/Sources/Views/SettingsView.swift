@@ -20,7 +20,7 @@ struct SettingsView: View {
                     .onChange(of: settings.fontSize) { _, _ in vm.applyFontSize() }
                 }
 
-                Section("Distribution") {
+                Section {
                     if let machine = vm.machines.active {
                         LabeledContent(machine.name, value: machine.distro.displayName)
                     }
@@ -30,6 +30,10 @@ struct SettingsView: View {
                     if let note = vm.distroNote {
                         Text(note).font(.footnote).foregroundStyle(.orange)
                     }
+                } header: {
+                    Text("Distribution")
+                } footer: {
+                    Text("A machine keeps the distribution it was created with. To use another, create a new machine in Machines.")
                 }
 
                 Section {

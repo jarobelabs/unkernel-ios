@@ -61,16 +61,15 @@ final class AppStoreScreenshots: XCTestCase {
 
     func testCaptureScenes() throws {
         // 07: the first-launch distro chooser (JAR-318) appears before any boot.
+        // Other scenes need the choice made even when 07 is not wanted.
         if wants(7) {
-            let chooser = app.descendants(matching: .any)["distro-chooser"]
-            if chooser.waitForExistence(timeout: 10) {
+            if app.descendants(matching: .any)["distro-chooser"].waitForExistence(timeout: 10) {
                 shot(7, "distro-chooser")
-                let debian = chooser.buttons.matching(NSPredicate(format: "label CONTAINS 'Debian'")).firstMatch
-                if debian.exists { debian.tap() }
             } else {
-                skip(7, "distro-chooser", reason: "JAR-318 not merged (no first-launch distro chooser)")
+                skip(7, "distro-chooser", reason: "not a fresh install (a distro is already chosen)")
             }
         }
+        app.chooseDistroIfNeeded()
 
         let terminal = terminalView()
         XCTAssertTrue(terminal.waitForExistence(timeout: 30), "terminal web view")
