@@ -2,7 +2,7 @@ name: Unkernel
 
 options:
   deploymentTarget:
-    iOS: "27.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 
 # The DriverKit USB serial driver is opt-in (UK_DRIVERKIT=1) until Apple
