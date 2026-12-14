@@ -1,0 +1,48 @@
+# The DriverKit USB serial driver (JAR-339). project.yml includes this file only
+# when UK_DRIVERKIT is set:
+#
+#   UK_DRIVERKIT=1 xcodegen generate
+#
+# It adds the UnkernelUSB driver extension, embeds it in the app, and adds the
+# DriverKit entitlements and the Settings bundle that shows the driver's switch.
+# Without it (CI, TestFlight) the project has none of these. Signing this needs
+# the entitlements requested in JAR-338.
+
+targets:
+  Unkernel:
+    sources:
+      - path: Driver/Settings.bundle
+        buildPhase: resources
+    dependencies:
+      - target: UnkernelUSB
+        embed: true
+      - sdk: IOKit.framework
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Driver/Unkernel.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) UK_DRIVERKIT
+        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) UK_DRIVERKIT=1
+
+  UnkernelUSB:
+    type: driver-extension
+    platform: iOS
+    sources:
+      - path: Driver
+        excludes:
+          - Settings.bundle
+          - Info.plist
+          - "*.entitlements"
+    dependencies:
+      - sdk: DriverKit.framework
+      - sdk: USBDriverKit.framework
+    settings:
+      base:
+        SDKROOT: driverkit
+        SUPPORTED_PLATFORMS: driverkit
+        DRIVERKIT_DEPLOYMENT_TARGET: "25.0"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jarobe.unkernel.UnkernelUSB
+        PRODUCT_NAME: UnkernelUSB
+        INFOPLIST_FILE: Driver/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Driver/UnkernelUSB.entitlements
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        SKIP_INSTALL: YES
