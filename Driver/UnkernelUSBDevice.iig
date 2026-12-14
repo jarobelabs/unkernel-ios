@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#ifndef UnkernelUSBDevice_h
+#define UnkernelUSBDevice_h
+
+#include <DriverKit/IOService.iig>
+
+/// Configures a device that nothing else will. iPadOS creates interfaces on its
+/// own for composite and class-0 devices, but not for a vendor-class device
+/// such as the CH340, so UnkernelUSBDriver would have nothing to match.
+class UnkernelUSBDevice : public IOService
+{
+public:
+    virtual kern_return_t Start(IOService * provider) override;
+};
+
+#endif
