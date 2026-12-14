@@ -21,6 +21,8 @@ final class RotationTests: XCTestCase {
         app.launchArguments += ["-UKForceTerminal", "YES", "-UKShowKeyboardBar", "YES"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
+        let launched: XCUIApplication = app
+        MainActor.assumeIsolated { launched.chooseDistroIfNeeded() }
     }
 
     override func tearDownWithError() throws {

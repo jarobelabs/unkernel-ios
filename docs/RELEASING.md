@@ -188,7 +188,7 @@ simulators (`--keep-sim` keeps them). Finally it checks every PNG's pixel size.
 | 04 | `ssh` | `ssh -V` via the command-not-found installer; never connects anywhere |
 | 05 | `settings` | Settings: distribution, network, memory |
 | 06 | `offline` | Network off, restart, a local command |
-| 07 | `distro-chooser` | First-launch distro chooser: **skipped until JAR-318 lands** |
+| 07 | `distro-chooser` | First-launch distro chooser, before any boot |
 | 08 | `machines` | Machines list: **skipped until JAR-319 lands** |
 | 09 | `ipad-split` | iPad only: landscape. Split View can't be scripted, so pass `--manual 09` and arrange Split View by hand when the script pauses |
 

@@ -30,13 +30,18 @@ final class MachineStore {
     private var catalog = Catalog(machines: [], activeID: nil)
     private let url: URL?
     private(set) var loadError: String?
+    /// True on a fresh install until the first distro is chosen. Nothing is
+    /// saved before then, so quitting on the chooser shows it again.
+    private(set) var needsDistroChoice = false
 
     var machines: [Machine] { catalog.machines }
     var activeID: UUID? { catalog.activeID }
     var pendingDeletions: [Machine] { catalog.pendingDeletions }
     var active: Machine? { activeID.flatMap(machine) }
 
-    init(defaults: UserDefaults = .standard, url: URL? = nil) {
+    /// `library` is the app's Library directory, searched for data left by
+    /// versions that had no machine catalog.
+    init(defaults: UserDefaults = .standard, url: URL? = nil, library: URL? = nil) {
         self.url = url ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("machines.json")
         do {
@@ -44,9 +49,16 @@ final class MachineStore {
             do {
                 catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                let distro = defaults.string(forKey: "machine.distro").flatMap(Distro.init(rawValue:)) ?? .default
-                let machine = Machine(id: UUID(), name: "Linux", distro: distro, usesLegacyDataStore: true)
-                try save(Catalog(machines: [machine], activeID: machine.id))
+                let legacyDistro = defaults.string(forKey: "machine.distro").flatMap(Distro.init(rawValue:))
+                // Older builds stored nothing until a setting changed, but any
+                // boot left WebKit's directory (the data disk) behind.
+                let library = library ?? FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+                let booted = library.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("WebKit").path) } ?? false
+                if legacyDistro != nil || booted {
+                    try saveFirstMachine(legacyDistro ?? .default)
+                } else {
+                    needsDistroChoice = true
+                }
             }
         } catch {
             loadError = "Could not load the machine catalog. \(error.localizedDescription)"
@@ -54,6 +66,18 @@ final class MachineStore {
     }
 
     func machine(_ id: UUID) -> Machine? { machines.first { $0.id == id } }
+
+    func chooseFirstDistro(_ distro: Distro) throws {
+        guard needsDistroChoice else { return }
+        try saveFirstMachine(distro)
+    }
+
+    /// The first machine uses WebKit's default data store, which is also where
+    /// versions without a catalog kept their data.
+    private func saveFirstMachine(_ distro: Distro) throws {
+        let machine = Machine(id: UUID(), name: "Linux", distro: distro, usesLegacyDataStore: true)
+        try save(Catalog(machines: [machine], activeID: machine.id))
+    }
 
     func create(name: String, distro: Distro) throws {
         let machine = Machine(id: UUID(), name: displayName(name, distro: distro), distro: distro, usesLegacyDataStore: false)
@@ -102,5 +126,6 @@ final class MachineStore {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(updated).write(to: url, options: .atomic)
         catalog = updated
+        needsDistroChoice = false
     }
 }

@@ -36,6 +36,13 @@ guest, retire the page and close its sockets before booting a fresh web view.
 Deleting a machine or using Settings › Erase Saved Data clears that machine's
 disk and snapshot. Distro is chosen when a machine is created.
 
+On a fresh install (no `machines.json`, no legacy `machine.distro` setting, no
+`Library/WebKit` data from an earlier boot) `MachineStore` saves nothing and
+`Views/DistroChooserView.swift` is shown instead of the terminal (JAR-318).
+The choice creates the first machine, named "Linux", which then boots. Anyone
+upgrading keeps their machine and never sees the chooser. DEBUG `-UKCatalog
+<name>` uses a throwaway catalog in the temporary directory, for the UI test.
+
 ## Component diagram
 
 ```
@@ -74,8 +81,9 @@ the SDK.
 
 ## Distributions
 
-Debian 13 is the default, as on unkernel.dev; Alpine 3.24 is the alternative
-(Settings › Distribution, applied at the next restart). Both images are
+Debian 13 is the default, as on unkernel.dev; Alpine 3.24 is the alternative.
+The first launch asks which one; after that each machine keeps its distro, and
+Machines can create a machine with either. Both images are
 bundled and served by the scheme handler with Range support. The SDK reads them
 lazily: `Data(contentsOf:options: .alwaysMapped)` maps the 78 MB file, and only
 the ranges the guest touches are paged in. A Range probe against
@@ -244,7 +252,7 @@ transport-independent for that reason. DEBUG builds accept
 - Toolbar: smaller and larger text (saved in UserDefaults), and a menu with
   Paste, Copy (the selection, or the screen if nothing is selected), Copy
   Screen, Select Text, Show Keyboard and Restart Machine.
-- Settings: text size, distro picker and the running image, network toggle and
+- Settings: text size, the machine's distro and the running image, network toggle and
   live counters, machine info (kernel version, CPUs, memory), Keep Changes
   toggle, Erase Saved Data, diagnostics (JSPI,
   secure context, isolation, workers, IndexedDB, Range, storage, boot time,

@@ -41,7 +41,7 @@ Related: [Releasing](RELEASING.md) · [Telemetry](TELEMETRY.md) · [Licensing](L
 | Privacy manifest | `App/PrivacyInfo.xcprivacy` is in `main`; PR 11 (add the privacy manifest) is still open | JAR-325 (In Progress) |
 | iPad boot reliability | The VM is killed on an M2 iPad even at 256 MiB; no proof the app boots reliably on an iPad and iPhone yet. App Review rejects for crashes (2.1) | JAR-342 (In Progress) |
 | Screenshots | Capture script is merged; it needs Xcode 27 with an iOS 27 simulator runtime, which the Mac mini does not have yet | JAR-331 (Done) / JAR-328 |
-| First-launch distro chooser and multiple machines | Not in `main` (PR 13 open for multiple machines). The App Store description has a "safe variant" without them | JAR-318, JAR-319 |
+| First-launch distro chooser and multiple machines | Done. The App Store description no longer needs its "safe variant" without them | JAR-318, JAR-319 |
 | App Privacy answers and privacy URL in App Store Connect | Not entered. The final answers for build 28 (PostHog Product Interaction, Sentry Crash Data, Other Diagnostic Data, Other User Content; nothing linked, no tracking) are in the "App Privacy answers" section below | |
 | Content Rights, DSA trader status | Not entered | |
 | Source-offer contact address, custom EULA, public date of the repository | Open, owner's decisions (see [pre-public-checklist.md](pre-public-checklist.md)) | JAR-326 |

@@ -42,8 +42,9 @@ MiB default. Details are in [docs/MEMORY.md](docs/MEMORY.md). **App Store readin
 
 What is in `main` (each item is documented where linked):
 
-- **Real Linux, offline.** Debian 13 with `apt` is the default, and Alpine 3.24
-  is selectable in Settings › Distribution (applies at the next restart). Both
+- **Real Linux, offline.** The first launch asks for Debian 13 (with `apt`) or
+  Alpine 3.24 before anything boots. Each machine keeps its distro; create
+  another in Machines to use the other one. Both
   images, the kernel and the web build are bundled, so the app works fully
   offline. About 95 to 100 MB installed.
 - **Real TCP networking** from the device's own sockets (Network.framework),
@@ -76,8 +77,7 @@ What is in `main` (each item is documented where linked):
 - **In-app links** to the Privacy Policy and Support pages at
   `unkernel.jarobe.dev` (live, source in [`site/`](site/)) and to the source.
 
-In progress, not in `main`: the first-launch
-Debian/Alpine chooser (JAR-318), Patrick's App Store Connect/privacy-policy
+In progress, not in `main`: Patrick's App Store Connect/privacy-policy
 update for anonymous product analytics, and a device verification pass for the
 iPad memory behaviour (JAR-342). Planned USB serial work
 (DriverKit, `lsusb`, `esptool`; JAR-338 to JAR-341) is exploratory.
@@ -112,7 +112,7 @@ process limit. The full model and device checklist are in
 | `App/Resources/Licenses/` | License texts shown in Acknowledgements, copies of `LICENSE` and `SOURCE-OFFER.md`, and the package manifests `debian-13-packages.tsv` / `alpine-3.24-packages.tsv` |
 | `web/` | TypeScript source of the page (`src/main.ts`, native network backend, paste, links, touch selection, terminal sizing) and its unit tests |
 | `Tests/UnkernelTests/` | Unit tests for the `Core` logic |
-| `Tests/UnkernelUITests/` | UI tests: rotation with the keyboard bar, clipboard, App Store screenshots |
+| `Tests/UnkernelUITests/` | UI tests: first launch, rotation with the keyboard bar, clipboard, App Store screenshots |
 | `Scripts/` | Web bundle build, distro fetch, package manifests, App Store screenshots, and the CI signing and TestFlight scripts |
 | `.github/workflows/` | `testflight.yml` (test, publish), plus two manual read-only ASC diagnostics |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
@@ -187,7 +187,9 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
 - **UI tests** (`Tests/UnkernelUITests`): `RotationTests` (every orientation three
   times with the keyboard bar in use, the regression test for the build 8 crash),
   `ClipboardTests`, and `AppStoreScreenshots` (skips itself unless `UK_SHOT_DIR`
-  is set, so normal runs are unchanged). The UI tests use the DEBUG terminal-only mode.
+  is set, so normal runs are unchanged) and `FirstLaunchTests` (the distro chooser).
+  The UI tests use the DEBUG terminal-only mode, except `FirstLaunchTests`, which
+  boots the chosen distro for real on iOS 27.
 - **CI** runs the Xcode tests, the Python tests and
   `shasum -c App/Web/SHA256SUMS`. The `web/` tests are not run in CI.
 - **Not covered by automation:** a real boot of Debian or Alpine (needs JSPI,
