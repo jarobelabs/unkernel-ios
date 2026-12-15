@@ -115,32 +115,13 @@ jobs:
       - name: Create test simulator
         run: |
           set -euo pipefail
-          # Resolve the newest installed iOS 27+ runtime (the deployment target is
-          # iOS 27.0, so an older runtime cannot run the app) and the best
-          # available iPhone device type instead of hard-coding names that drift
-          # with each Xcode update on the runner.
-          if ! runtime="$(xcrun simctl list runtimes --json | python3 -c '
-          import json
-          import sys
-
-          runtimes = [
-              r
-              for r in json.load(sys.stdin)["runtimes"]
-              if r.get("isAvailable")
-              and r.get("platform") == "iOS"
-              and int(r["version"].split(".")[0]) >= 27
-          ]
-          if not runtimes:
-              sys.exit("no available iOS 27+ simulator runtime on this runner")
-          newest = max(
-              runtimes,
-              key=lambda r: [int(p) for p in r["version"].split(".")],
-          )
-          print(newest["identifier"])
-          ')"; then
-            echo "::error::No iOS 27 or later simulator runtime is installed on the runner image. Check the runs-on image's installed simulators (actions/runner-images)."
-            exit 1
-          fi
+          # Resolve the best available iPhone device type, then the newest
+          # installed iOS 27+ runtime that supports it (the deployment target is
+          # iOS 27.0, so an older runtime cannot run the app), instead of
+          # hard-coding names that drift with each runner image. The runtime must
+          # list the device type: images also ship device-specific runtimes
+          # (e.g. iOS-27-2-iPhone19-4 for iPhone Duo) that reject other devices
+          # with "Incompatible device".
           device_type="$(xcrun simctl list devicetypes --json | python3 -c '
           import json
           import sys
@@ -164,6 +145,34 @@ jobs:
                   sys.exit("no iPhone device type on this runner")
               print(types[sorted(iphones)[-1]])
           ')"
+          if ! runtime="$(xcrun simctl list runtimes --json | DEVICE_TYPE="$device_type" python3 -c '
+          import json
+          import os
+          import sys
+
+          device_type = os.environ["DEVICE_TYPE"]
+          runtimes = [
+              r
+              for r in json.load(sys.stdin)["runtimes"]
+              if r.get("isAvailable")
+              and r.get("platform") == "iOS"
+              and int(r["version"].split(".")[0]) >= 27
+              and any(
+                  t.get("identifier") == device_type
+                  for t in r.get("supportedDeviceTypes", [])
+              )
+          ]
+          if not runtimes:
+              sys.exit("no available iOS 27+ simulator runtime for " + device_type)
+          newest = max(
+              runtimes,
+              key=lambda r: [int(p) for p in r["version"].split(".")],
+          )
+          print(newest["identifier"])
+          ')"; then
+            echo "::error::No iOS 27 or later simulator runtime supporting $device_type is installed on the runner image. Check the runs-on image's installed simulators (actions/runner-images)."
+            exit 1
+          fi
           echo "runtime=$runtime device_type=$device_type"
           udid="$(xcrun simctl create "Unkernel CI ${GITHUB_RUN_ID}" "$device_type" "$runtime")"
           echo "CI_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
