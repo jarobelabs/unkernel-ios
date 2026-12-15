@@ -1,28 +1,32 @@
 name: Unkernel iOS CI + TestFlight
 
-# Runner: the org-level self-hosted Mac mini (`patricks-mac-mini-1`), registered to
-# the jarobelabs org with labels [self-hosted, macOS, ARM64, mac-mini]. It sits in
-# the Default runner group with visibility "all", so every repo in the org can
-# target it — no per-repo runner registration. Both jobs pin Xcode 27.2 with a
-# job-level DEVELOPER_DIR (/Applications/Xcode-27.2.app), so the runner's global
-# `xcode-select` (still Xcode 26.6 for other repos) is never changed.
-# The runner must have Xcode 27 (iOS 27 SDK) selected and an iOS 27 simulator
-# runtime installed: the deployment target is iOS 27.0, and App Store Connect
-# requires the iOS 27 SDK for uploads from April 2027. Both jobs enforce this
-# ("Require Xcode 27 / iOS 27 SDK") and fail with an error naming the runner.
+# Runner: GitHub-hosted macOS (`xcode-27`, the arm64 Xcode 27 image), which is
+# free for this public repo. The org's self-hosted Mac mini runners do not take
+# public-repo jobs, and fork PRs must never run on a self-hosted machine. Both
+# jobs pin Xcode 27.2 with a job-level DEVELOPER_DIR (/Applications/Xcode_27.2.app,
+# the image's path for it; the image default is 27.1). The deployment target is
+# iOS 27.0, and App Store Connect requires the iOS 27 SDK for uploads from
+# April 2027, so both jobs enforce it ("Require Xcode 27 / iOS 27 SDK").
 #
-#   test:    pushes to main, manual dispatch
+#   test:    pull requests, pushes to main, manual dispatch. No secrets.
 #   publish: push to main, or a manual dispatch with publish=true
 #            (provision -> archive -> export -> upload to TestFlight ->
-#            internal testers), needs: test. Same model as textvault-ios: Manual
-#            Apple Distribution signing with a p12 in an isolated keychain, and
-#            the bundle ID + App Store profile registered/provisioned via the
-#            ASC API key on first run (Scripts/). No app groups: the ASC API
-#            cannot create them, so the app has no entitlements.
+#            internal testers), needs: test. Never runs for pull_request, so
+#            fork PRs never see signing secrets. Same model as textvault-ios:
+#            Manual Apple Distribution signing with a p12 in an ephemeral
+#            keychain created and deleted in the job, and the bundle ID + App
+#            Store profile registered/provisioned via the ASC API key on first
+#            run (Scripts/). No app groups: the ASC API cannot create them, so
+#            the app has no entitlements.
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
     paths-ignore:
       - 'site/**'
       - 'docs/**'
@@ -40,9 +44,10 @@ on:
 
 concurrency:
   # One run per branch; a newer push cancels an in-flight (including publishing) run.
-  # One runner serves the whole org, so a superseded run must not hold it.
-  # Pushes to main resolve to ios-main.
-  group: ios-${{ github.ref_name }}
+  # Keyed on the branch name (head_ref for PRs, ref_name otherwise), not
+  # github.ref, so a push/dispatch and a pull_request run for the same branch
+  # share one group. Pushes to main resolve to ios-main.
+  group: ios-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -51,60 +56,14 @@ permissions:
 jobs:
   test:
     name: Test (iOS Simulator)
-    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    runs-on: xcode-27
     env:
-      DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
-    # One physical Mac mini hosts two runner directories, and two simulator UI
-    # test sessions at once make xctest time out "while preparing to run tests".
-    # This group serialises test jobs across all refs of this repo.
-    # Limits: concurrency groups are per repo (other repos' jobs are not
-    # serialised), and a group holds one running + one pending job, so a newer
-    # queued test job cancels an older pending one.
-    concurrency:
-      group: mac-mini-simulator
-      cancel-in-progress: false
-    # The committed web build (~18 MB: kernel wasm + Alpine image) makes checkout slower.
-    timeout-minutes: 30
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    # Hosted runners are slower than the Mac mini, and the committed web build
+    # (~18 MB: kernel wasm + Alpine image) makes checkout slower.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      # The runner is a persistent machine with a bounded disk. Cancelled jobs
-      # cannot run their own cleanup, so simulators and DerivedData accumulate
-      # across runs until SwiftPM/xcodebuild ENOSPC. Reclaim only artifacts this
-      # workflow created, up front, so the runner self-heals. Never fails a build.
-      - name: Reclaim disk on the self-hosted runner
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          df -h / | tail -1
-          # Parse structured output rather than human-readable simctl columns.
-          # Only this workflow's prefix, only devices already Shutdown.
-          xcrun simctl list devices --json \
-            | python3 -c '
-          import json
-          import sys
-
-          for devices in json.load(sys.stdin).get("devices", {}).values():
-              for device in devices:
-                  if (
-                      device.get("name", "").startswith("Unkernel CI ")
-                      and device.get("state") == "Shutdown"
-                  ):
-                      print(device["udid"])
-          ' \
-            | while IFS= read -r udid; do
-                [[ "$udid" =~ ^[0-9A-Fa-f-]{36}$ ]] || continue
-                xcrun simctl delete "$udid" || true
-              done
-          if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
-            find "$GITHUB_WORKSPACE/.build" -depth -delete
-          fi
-          # Internal-disk test copies left by cancelled test jobs (see "Create test simulator").
-          if [[ -d "$HOME/Library/Caches/unkernel-ci" ]]; then
-            find "$HOME/Library/Caches/unkernel-ci" -mindepth 1 -maxdepth 1 -mmin +180 \
-              -exec rm -rf {} + 2>/dev/null || true
-          fi
-          df -h / | tail -1
 
       - name: Show Xcode version
         run: |
@@ -112,8 +71,8 @@ jobs:
           xcodebuild -version
 
       # The deployment target is iOS 27.0, and App Store Connect requires the
-      # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
-      # here (DEVELOPER_DIR, no xcode-select, no sudo), so fail clearly if it is too old.
+      # iOS 27 SDK from April 2027. Xcode is selected with the job's
+      # DEVELOPER_DIR (no xcode-select, no sudo), so fail clearly if it is too old.
       - name: Require Xcode 27 / iOS 27 SDK
         run: |
           set -euo pipefail
@@ -124,7 +83,7 @@ jobs:
           sdk_major="${sdk_version%%.*}"
           if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
             || (( xcode_major < 27 || sdk_major < 27 )); then
-            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27.2 at /Applications/Xcode-27.2.app (DEVELOPER_DIR in this workflow points there)."
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Check that the runs-on image still ships /Applications/Xcode_27.2.app (DEVELOPER_DIR in this workflow points there; see actions/runner-images)."
             exit 1
           fi
 
@@ -179,7 +138,7 @@ jobs:
           )
           print(newest["identifier"])
           ')"; then
-            echo "::error::No iOS 27 or later simulator runtime is installed on the runner. Fix the runner: install the iOS 27 simulator runtime for the selected Xcode (xcodebuild -downloadPlatform iOS)."
+            echo "::error::No iOS 27 or later simulator runtime is installed on the runner image. Check the runs-on image's installed simulators (actions/runner-images)."
             exit 1
           fi
           device_type="$(xcrun simctl list devicetypes --json | python3 -c '
@@ -208,17 +167,7 @@ jobs:
           echo "runtime=$runtime device_type=$device_type"
           udid="$(xcrun simctl create "Unkernel CI ${GITHUB_RUN_ID}" "$device_type" "$runtime")"
           echo "CI_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          # Simulator tests run from a copy of the checkout on the internal disk.
-          # The runner work folder is on /Volumes/Projects (an external drive),
-          # and since the Mac mini rebooted every open() a simulator process
-          # makes on that volume blocks forever (host processes are fine), so
-          # the unit test runner "timed out while preparing to run tests" and
-          # tests that read committed files hung. The UI test runner is
-          # installed into the simulator, which is why it alone still passed.
-          ci_root="$HOME/Library/Caches/unkernel-ci/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          echo "CI_ROOT=$ci_root" >> "$GITHUB_ENV"
-          echo "CI_SRC=$ci_root/src" >> "$GITHUB_ENV"
-          echo "CI_DERIVED_DATA=$ci_root/DerivedData" >> "$GITHUB_ENV"
+          echo "CI_DERIVED_DATA=$RUNNER_TEMP/DerivedData" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
 
@@ -230,23 +179,18 @@ jobs:
       #
       # -collect-test-diagnostics never: when anything goes wrong, xcodebuild
       # otherwise collects a sysdiagnose-style bundle from the simulator, and on
-      # this runner that hangs for 600 s ("Failure collecting diagnostics from
+      # a busy simulator host that hangs for 600 s ("Failure collecting diagnostics from
       # simulator") before reporting. The test result itself is unchanged: a
       # failing test or a runner error still fails the step.
       #
       # One retry, only for the runner failing to start ("timed out while
       # preparing to run tests" / "never began executing tests"), which happens
-      # when another simulator session on this shared Mac is busy. A real test
+      # when the simulator is slow to come up on a loaded host. A real test
       # failure (any "with N failures", N > 0) is never retried.
       - name: Build and test
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: |
           set -euo pipefail
-          mkdir -p "$CI_SRC"
-          rsync -a --delete --exclude .git --exclude .build --exclude Unkernel.xcodeproj \
-            "$GITHUB_WORKSPACE/" "$CI_SRC/"
-          cd "$CI_SRC"
-          xcodegen generate
           xcodebuild build-for-testing \
             -project Unkernel.xcodeproj \
             -scheme Unkernel \
@@ -307,12 +251,6 @@ jobs:
             xcrun simctl delete "$CI_SIMULATOR_UDID" || true
           fi
           rm -rf "$RUNNER_TEMP"/tests-*.xcresult "$RUNNER_TEMP"/tests-*.log
-          if [[ -n "${CI_ROOT:-}" && -d "$CI_ROOT" ]]; then
-            find "$CI_ROOT" -depth -delete
-          fi
-          if [[ -d "$GITHUB_WORKSPACE/.build" ]]; then
-            find "$GITHUB_WORKSPACE/.build" -depth -delete
-          fi
 
   publish:
     name: Archive and upload to TestFlight
@@ -320,10 +258,10 @@ jobs:
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
       || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true')
-    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
-      DEVELOPER_DIR: /Applications/Xcode-27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       # The raw .p8 (PEM text), NOT base64. Written verbatim below.
@@ -340,8 +278,8 @@ jobs:
           xcodebuild -version
 
       # The deployment target is iOS 27.0, and App Store Connect requires the
-      # iOS 27 SDK from April 2027. Xcode is selected on the shared runner, not
-      # here (DEVELOPER_DIR, no xcode-select, no sudo), so fail clearly if it is too old.
+      # iOS 27 SDK from April 2027. Xcode is selected with the job's
+      # DEVELOPER_DIR (no xcode-select, no sudo), so fail clearly if it is too old.
       - name: Require Xcode 27 / iOS 27 SDK
         run: |
           set -euo pipefail
@@ -352,7 +290,7 @@ jobs:
           sdk_major="${sdk_version%%.*}"
           if ! [[ "$xcode_major" =~ ^[0-9]+$ && "$sdk_major" =~ ^[0-9]+$ ]] \
             || (( xcode_major < 27 || sdk_major < 27 )); then
-            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Fix the runner: install Xcode 27.2 at /Applications/Xcode-27.2.app (DEVELOPER_DIR in this workflow points there)."
+            echo "::error::Unkernel needs Xcode 27 with the iOS 27 SDK (found Xcode ${xcode_version:-unknown}, iphoneos SDK ${sdk_version:-unknown}). Check that the runs-on image still ships /Applications/Xcode_27.2.app (DEVELOPER_DIR in this workflow points there; see actions/runner-images)."
             exit 1
           fi
 
@@ -389,8 +327,8 @@ jobs:
           umask 077
           printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
 
-      # REQUIRED on this runner: it is a LaunchAgent whose login keychain is
-      # locked, so codesign cannot reach any identity stored there. The p12 is
+      # Ephemeral keychain in RUNNER_TEMP, created here and deleted in "Clean up"
+      # (the hosted VM is discarded afterwards anyway). The p12 is
       # the team's Apple Distribution cert + private key; first-party targets
       # archive with Manual + Apple Distribution, so it must not be Development.
       - name: Import CI signing certificate
@@ -411,9 +349,8 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
           security import "$RUNNER_TEMP/ci-signing.p12" -k "$KEYCHAIN" -P "${APPLE_DISTRIBUTION_CERT_PASSWORD:-}" -T /usr/bin/codesign
-          # The runner's System keychain only has the expired WWDR G1 intermediate,
-          # and only this keychain is searched while signing, so codesign cannot
-          # build the chain ("unable to build chain to self-signed root",
+          # Only this keychain is searched while signing, so codesign cannot
+          # build the chain without the WWDR G3 intermediate ("unable to build chain to self-signed root",
           # errSecInternalComponent). Import the pinned WWDR G3 intermediate here.
           curl -sSfL -o "$RUNNER_TEMP/AppleWWDRCAG3.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
           echo "dcf21878c77f4198e4b4614f03d696d89c66c66008d4244e1b99161aac91601f  $RUNNER_TEMP/AppleWWDRCAG3.cer" | shasum -a 256 -c -
@@ -571,8 +508,7 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/ci-signing.p12"
-          # Drop only our keychain from the shared search list; other runners'
-          # jobs on this macOS user may still be signing with theirs.
+          # Drop our keychain from the search list and restore the default.
           KC="$RUNNER_TEMP/ci-signing.keychain-db"
           REST=()
           while IFS= read -r k; do
