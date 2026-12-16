@@ -4,7 +4,8 @@
 #   Scripts/build-web.sh
 #
 # Inputs, all pinned:
-#   web/package-lock.json      unkernel (SDK + kernel wasm), @xterm/xterm, @xterm/addon-fit, esbuild
+#   web/package-lock.json      unkernel (SDK + kernel wasm), @xterm/xterm and its fit,
+#                              serialize and web-links addons, esbuild
 #   UNKERNEL_TAG / sums below  alpine.erofs + THIRD-PARTY.md from the matching GitHub release
 #
 # The output is committed (App/Web/, App/Resources/Licenses/), so CI and Xcode
@@ -105,11 +106,25 @@ cp "$WEB/node_modules/@xterm/addon-fit/LICENSE" "$LICENSES/xterm-addon-fit-LICEN
   echo
   cat "$WEB/node_modules/@xterm/xterm/LICENSE"
 } > "$LICENSES/xterm-addon-serialize-LICENSE.txt"
+# @xterm/addon-web-links: its own LICENSE if the package ships one, otherwise
+# the xterm.js repository's (as for serialize above).
+if [[ -f "$WEB/node_modules/@xterm/addon-web-links/LICENSE" ]]; then
+  cp "$WEB/node_modules/@xterm/addon-web-links/LICENSE" "$LICENSES/xterm-addon-web-links-LICENSE.txt"
+else
+  {
+    echo "@xterm/addon-web-links — MIT, part of the xterm.js repository"
+    echo "(https://github.com/xtermjs/xterm.js/tree/master/addons/addon-web-links)."
+    echo "The npm package ships no LICENSE file; this is the xterm.js repository's LICENSE:"
+    echo
+    cat "$WEB/node_modules/@xterm/xterm/LICENSE"
+  } > "$LICENSES/xterm-addon-web-links-LICENSE.txt"
+fi
 cp "$CACHE/THIRD-PARTY.md" "$LICENSES/unkernel-THIRD-PARTY.md"
 
 xterm_version="$(node -p "require('$WEB/node_modules/@xterm/xterm/package.json').version")"
 fit_version="$(node -p "require('$WEB/node_modules/@xterm/addon-fit/package.json').version")"
 serialize_version="$(node -p "require('$WEB/node_modules/@xterm/addon-serialize/package.json').version")"
+web_links_version="$(node -p "require('$WEB/node_modules/@xterm/addon-web-links/package.json').version")"
 cat > "$OUT/build-info.json" <<JSON
 {
   "unkernel": "$UNKERNEL_VERSION",
@@ -125,7 +140,8 @@ cat > "$OUT/build-info.json" <<JSON
   "),
   "xterm": "$xterm_version",
   "xtermAddonFit": "$fit_version",
-  "xtermAddonSerialize": "$serialize_version"
+  "xtermAddonSerialize": "$serialize_version",
+  "xtermAddonWebLinks": "$web_links_version"
 }
 JSON
 

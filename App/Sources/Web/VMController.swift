@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SafariServices
 import UIKit
 import WebKit
 import os
@@ -478,6 +479,9 @@ final class VMController: NSObject {
             let line = message["line"] as? String ?? ""
             if line.contains("data disk") { dataDiskNote = line }
             appendLog(line)
+        case "openURL":
+            // Anything that is not a plain http(s) link is dropped without a word.
+            if let raw = message["url"] as? String, let url = LinkPolicy.openableURL(raw) { openLink(url) }
         default:
             break
         }
@@ -516,7 +520,8 @@ extension VMController: WKNavigationDelegate, WKUIDelegate {
         #if DEBUG
         if url.host == "127.0.0.1" { return .allow }
         #endif
-        // Links the guest prints (OSC 8) or anything else external: hand to the system.
+        // Not how terminal links open: the page sends those as "openURL" (see
+        // openLink). This only catches any other external navigation.
         if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(url.scheme ?? "") {
             await UIApplication.shared.open(url)
         }
@@ -603,6 +608,35 @@ extension VMController {
 
     private static func timeStamp() -> String {
         Date().formatted(date: .omitted, time: .shortened)
+    }
+}
+
+// MARK: - Links
+
+extension VMController: SFSafariViewControllerDelegate {
+    /// A link tapped in the terminal (already checked by LinkPolicy): an in-app
+    /// Safari sheet, so a sign-in code can be copied and pasted back after Done.
+    fileprivate func openLink(_ url: URL) {
+        // Host only: OAuth URLs carry state and code challenges.
+        let host = url.host ?? "?"
+        appendLog("[app] open link \(host)")
+        log.notice("open link \(host, privacy: .public)")
+        guard var top = hostView?.window?.rootViewController else {
+            UIApplication.shared.open(url)
+            return
+        }
+        while let presented = top.presentedViewController { top = presented }
+        guard !(top is SFSafariViewController) else { return }
+        hideKeyboard()
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .done
+        safari.delegate = self
+        top.present(safari, animated: true)
+    }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        // Back to the terminal with the keyboard up, ready to paste.
+        focusTerminal()
     }
 }
 

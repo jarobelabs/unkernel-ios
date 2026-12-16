@@ -8,12 +8,14 @@
 //   page -> native: window.webkit.messageHandlers.uk.postMessage({ type, ... })
 //   native -> page: window.UK.<method>(...) via callAsyncJavaScript
 import "./style.css";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferCell, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { BootError, autoMemoryMiB, checkSupport, createKernel, isMobile, type BootProgress, type KernelInstance } from "unkernel/web";
 import { nativeBackend } from "./nativenet";
 import { sanitizeSize } from "./termsize";
+import { MAX_JOINED_ROWS, continuesHard, findHardWrappedLinks, type Row } from "./links";
 
 type Config = {
   /** Terminal font size in CSS px. */
@@ -106,6 +108,82 @@ const serializer = new SerializeAddon();
 term.loadAddon(serializer);
 const host = document.getElementById("term")!;
 term.open(host);
+
+// --- links ------------------------------------------------------------------------
+// Every tapped link (plain URLs and OSC 8 hyperlinks) goes through openLink:
+// http(s) only, opened by native in an in-app Safari sheet (VMController,
+// LinkPolicy re-checks it). In a desktop browser, a new tab.
+
+function openLink(uri: string): void {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  if (window.webkit?.messageHandlers?.uk) {
+    post({ type: "openURL", url: uri });
+  } else {
+    window.open(uri, "_blank", "noopener");
+  }
+}
+
+// OSC 8: replaces xterm's default handler, which asks with confirm() (no UI in our web view).
+term.options.linkHandler = { activate: (_e, uri) => openLink(uri), allowNonHttpProtocols: false };
+
+/** One buffer row as links.ts reads it: a character per cell, non-ASCII as a space. */
+let scratchCell: IBufferCell | undefined;
+function rowAt(index: number): Row | null {
+  const buffer = term.buffer.active;
+  const line = buffer.getLine(index);
+  if (!line) return null;
+  let text = "";
+  for (let x = 0; x < term.cols; x++) {
+    scratchCell = line.getCell(x, scratchCell);
+    const ch = scratchCell?.getChars() ?? "";
+    text += ch.length === 1 && ch >= "!" && ch <= "~" ? ch : " ";
+  }
+  return { text, wrapped: line.isWrapped };
+}
+
+// URLs broken by real newlines (links.ts). Registered before the addon, so
+// where both match (the addon sees only the first piece) this full link wins:
+// xterm uses the earliest provider with a link at the tapped cell.
+term.registerLinkProvider({
+  provideLinks(y, callback) {
+    const index = y - 1;
+    const here = rowAt(index);
+    if (!here) return callback(undefined);
+    // Walk out to the rows a joined URL through this row could span.
+    const reach = MAX_JOINED_ROWS * 8;
+    const rows: Row[] = [here];
+    let first = index;
+    while (first > 0 && index - first < reach) {
+      const prev = rowAt(first - 1);
+      if (!prev || !(rows[0]!.wrapped || continuesHard(prev.text, rows[0]!.text, term.cols))) break;
+      rows.unshift(prev);
+      first--;
+    }
+    while (rows.length < 2 * reach) {
+      const next = rowAt(first + rows.length);
+      if (!next || !(next.wrapped || continuesHard(rows[rows.length - 1]!.text, next.text, term.cols))) break;
+      rows.push(next);
+    }
+    if (rows.length < 2) return callback(undefined);
+    const links: ILink[] = findHardWrappedLinks(rows, term.cols)
+      .filter((l) => first + l.start.row <= index && index <= first + l.end.row)
+      .map((l) => ({
+        text: l.url,
+        range: { start: { x: l.start.col + 1, y: first + l.start.row + 1 }, end: { x: l.end.col + 1, y: first + l.end.row + 1 } },
+        activate: (_e, text) => openLink(text),
+      }));
+    callback(links.length ? links : undefined);
+  },
+});
+
+// URLs within one line, including rows the terminal soft-wrapped.
+term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
 
 // iOS: no autocorrect, autocapitalisation or smart punctuation in the terminal's input.
 const textarea = host.querySelector("textarea");

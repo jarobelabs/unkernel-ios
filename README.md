@@ -78,7 +78,7 @@ Pinned versions (`App/Web/build-info.json`):
 | unkernel (npm, SDK + kernel) | `0.3.0-261208-e33fa0c` (commit `e33fa0cd7c874eda0f3d586eb58832b14ccea7b1`) | `unkernel.wasm` `d22b3b9d…f1085e` |
 | Debian image (default) | `debian-13.7-f690ed220a14dcec` (release `v0.3.0-261208-e33fa0c`), 77,791,232 bytes | `debian.erofs` `15c80aff…7cdf78` |
 | Alpine image | `alpine-3.24.4-aec4c39d8fbadfdc` (release `v0.3.0-261208-e33fa0c`), 4,046,848 bytes | `alpine.erofs` `dc82c43f…f297046a` |
-| @xterm/xterm, @xterm/addon-fit | 6.0.0, 0.11.0 | npm integrity in `web/package-lock.json` |
+| @xterm/xterm, @xterm/addon-fit, @xterm/addon-serialize, @xterm/addon-web-links | 6.0.0, 0.11.0, 0.14.0, 0.12.0 | npm integrity in `web/package-lock.json` |
 
 ### App Review notes (guideline 2.5.2)
 
@@ -113,7 +113,8 @@ web/src/main.ts: xterm.js  ⇄  unkernel createKernel({ kernel, distro: <debian|
 Bridge:
 - **Page to native:** `webkit.messageHandlers.uk.postMessage({type, …})` sends
   `loaded`, `environment`, `support`, `stage` (boot progress), `running`,
-  `exited`, `error`, `ctrl`, `log`, `diskError` and `net` (socket operations).
+  `exited`, `error`, `ctrl`, `log`, `diskError`, `openURL` (a tapped link)
+  and `net` (socket operations).
 - **Native to page:** `callAsyncJavaScript` with typed arguments calls
   `window.UK.input/key/setCtrl/paste/selection/screenText/setFontSize/refit/focus/blur/sync/stats/netStats`,
   and `window.UKNet.event/resolved` for sockets (called synchronously so a
@@ -373,6 +374,15 @@ transport-independent for that reason. DEBUG builds accept
   hide, window change and deinit. **WebKit's own form bar (‹ › ✓) still shows
   between our bar and the keyboard on iPhone.** No public API hides it, and the
   private class swap that used to hide it was removed (see below).
+- Links: http(s) URLs in the output and OSC 8 hyperlinks are tappable
+  (`@xterm/addon-web-links` and `term.options.linkHandler`). The addon treats
+  a URL the terminal soft-wraps as one link. When a program breaks a URL with
+  real newlines (TUIs such as Claude Code), `web/src/links.ts` joins the rows
+  if each one is full to the last column and the next starts with URL
+  characters. A tap posts `openURL`. Native checks the URL again (`LinkPolicy`:
+  http/https with a host, at most 8 KB) and opens it in an in-app Safari sheet
+  (`SFSafariViewController`). The user can copy a sign-in page's code, tap
+  Done and paste the code into the terminal. Only the host is logged.
 - Hardware keyboards: xterm handles keys, including Ctrl and Cmd-V paste.
   App shortcuts: ⌘+ / ⌘− / ⌘0 change the text size, ⌘. sends Esc.
 - Toolbar: smaller and larger text (saved in UserDefaults), and a menu with
@@ -385,7 +395,7 @@ transport-independent for that reason. DEBUG builds accept
   log), and links.
 - Acknowledgements: the GPL-2.0 notice for the Linux kernel and unkernel kernel,
   with the exact source (commit and release links) and the full GPL text; MIT
-  texts for the unkernel SDK, xterm.js and its fit and serialize addons; and the release's
+  texts for the unkernel SDK, xterm.js and its fit, serialize and web-links addons; and the release's
   `THIRD-PARTY.md` (BusyBox, Debian, Alpine and others); Debian and Alpine
   notices (per-package licenses in `/usr/share/doc/*/copyright`, the Debian
   trademark note).
