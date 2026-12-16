@@ -1,5 +1,10 @@
 name: Unkernel
 
+include:
+  - path: Driver/project.yml
+    relativePaths: false
+    enable: ${UK_DRIVERKIT}
+
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -34,6 +39,7 @@ targets:
         excludes:
           - Web
           - Resources/Licenses
+          - Resources/Settings.bundle
       # Folder references: copied as directories, so the bundle has Web/ (served to
       # the web view at unkernel://app/) and Licenses/ (Acknowledgements).
       # App/Web is built by Scripts/build-web.sh and committed.

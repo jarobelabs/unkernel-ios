@@ -1,0 +1,46 @@
+targets:
+  Unkernel:
+    sources:
+      - path: App/Resources/Settings.bundle
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: UnkernelUSB
+        embed: true
+        codeSign: true
+        platformFilter: iOS
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: Driver/App.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]: $(inherited) UK_DRIVERKIT
+        SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]: Driver/AppBridge.h
+        OTHER_LDFLAGS[sdk=iphoneos*]: $(inherited) -framework IOKit
+  UnkernelUSB:
+    type: driver-extension
+    # XcodeGen has no DriverKit platform enum. SDKROOT selects the DriverKit SDK.
+    platform: macOS
+    sources:
+      - path: Driver
+        includes:
+          - "*.cpp"
+          - "*.h"
+          - "*.iig"
+    dependencies:
+      - sdk: System/DriverKit/System/Library/Frameworks/DriverKit.framework
+      - sdk: System/DriverKit/System/Library/Frameworks/USBDriverKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jarobe.unkernel.usb
+        INFOPLIST_FILE: Driver/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Driver/UnkernelUSB.entitlements
+        DRIVERKIT_DEPLOYMENT_TARGET: "23.0"
+        SDKROOT: driverkit
+        SUPPORTED_PLATFORMS: driverkit
+        ARCHS: arm64
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        SKIP_INSTALL: YES
+schemes:
+  UnkernelUSB:
+    build:
+      targets:
+        UnkernelUSB: all

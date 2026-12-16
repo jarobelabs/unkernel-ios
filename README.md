@@ -59,6 +59,64 @@ which `Scripts/fetch-distros.sh` downloads from the pinned unkernel release
 builds and boots Alpine, and says so in Settings › Distribution. The app is
 about 100 MB with both images.
 
+### USB devices (DriverKit)
+
+USB serial requires an **M-series iPad** and an opt-in device build. After
+installing a signed build, open **Settings > Unkernel > Drivers**, enable
+**UnkernelUSB**, return to Unkernel, and connect the device. The same toggle is
+available under **Settings > General > Drivers**. The USB Serial row in
+Unkernel Settings updates when the app returns to the foreground and when
+ports attach or detach. With no active driver service and no recent evidence
+that the driver ran, the row directs you to Settings because iPadOS does not
+expose a public query for the toggle.
+[Apple’s iPadOS DriverKit guide](https://developer.apple.com/documentation/driverkit/creating-drivers-for-ipados)
+
+| USB serial device | VID:PID |
+| --- | --- |
+| Silicon Labs CP210x | `10C4:EA60` |
+| WCH CH340 | `1A86:7523` |
+| WCH CH9102 (CDC-ACM) | `1A86:55D4` |
+| Espressif USB Serial/JTAG (CDC-ACM serial function) | `303A:1001` |
+| FTDI FT232 and FT231X | `0403:6001`, `0403:6015` |
+| USB CDC-ACM | Communications/control class `0x02`, ACM subclass `0x02`, paired with data class `0x0A` |
+
+For Espressif `303A:1001`, CDC requests target interface 0 and serial data
+uses the bulk endpoints on interface 1. The USB Serial/JTAG controller
+handles line coding as a CDC request and uses DTR/RTS for reset and boot
+signals. [USB descriptors](https://github.com/espressif/openocd-esp32/blob/master/doc/usb_adapters/esp_usb_jtag/303a_1001_esp_usb_jtag.txt) · [ESP32-S3 technical reference](https://documentation.espressif.com/esp32-s3_technical_reference_manual_en.pdf#page=1247)
+
+```sh
+UK_DRIVERKIT=1 xcodegen generate
+xcodebuild -project Unkernel.xcodeproj -scheme UnkernelUSB \
+  -sdk driverkit CODE_SIGNING_ALLOWED=NO build
+```
+
+Select the `Unkernel` scheme and an iPad destination in Xcode to build the
+app with `UnkernelUSB.dext` under `Unkernel.app/SystemExtensions/`. Run
+`xcodegen generate` without the opt-in for the standard simulator and
+TestFlight configuration, which has no driver target or DriverKit entitlements.
+
+App communication and dext USB transport provisioning are pending **JAR-338**.
+Signed iPad validation must confirm activation, matching and metadata for each
+adapter, CDC devices with multiple serial functions, loopback and modem
+settings, and unplugging during reads and writes. The provisioning profiles
+must authorize the matched USB IDs and interfaces, including class matching
+for generic CDC-ACM.
+
+The native `USBSerialManager` exposes ports, attach and detach events, and
+exclusive serial connections. A connection opens at 9600 baud, 8N1, with
+DTR and RTS deasserted. Each read or write accepts up to 4096 bytes and a
+timeout of 1–500 ms. Reads may return empty data on timeout and writes may
+report a partial byte count. The `Unkernel` simulator scheme includes the
+Swift manager tests. Run the shared C++ protocol tests on the host with:
+
+```sh
+xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I Driver \
+  Driver/USBSerialProtocol.cpp Tests/USBSerialProtocolTests/main.cpp \
+  -o /tmp/unkernel-usb-tests
+/tmp/unkernel-usb-tests
+```
+
 ### Rebuilding the web bundle
 
 ```sh
@@ -624,7 +682,7 @@ installation ID, name or email.
 ## Licensing
 
 The app's own code (everything in this repository that Jarobe Labs wrote:
-`App/Sources`, `Tests`, `web/src`, `Scripts`) is **GPL-2.0-or-later**: see
+`App/Sources`, `Driver`, `Tests`, `web/src`, `Scripts`) is **GPL-2.0-or-later**: see
 [`LICENSE`](LICENSE). Each such file carries
 `SPDX-License-Identifier: GPL-2.0-or-later`. Generated or vendored output
 (`App/Web/`, `App/Resources/Licenses/`) carries no header.
@@ -711,7 +769,7 @@ Secrets used: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`,
 the build still ships, with a warning, but crash reports and shake-to-report
 are off (see "Privacy / crash reports").
 
-The app has no App Groups or other entitlements. The ASC API cannot create app
+The default TestFlight build has no App Groups or other entitlements. The ASC API cannot create app
 groups, so adding one would need a manual developer-portal step. The bundle ID
 is registered automatically, but the App Store Connect *app record* for
 `dev.jarobe.unkernel` (team `93ULHT2WRG`) must exist before the first upload.

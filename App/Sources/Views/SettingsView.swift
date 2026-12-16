@@ -1,13 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @Environment(VMController.self) private var vm
     @Environment(AppSettings.self) private var settings
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var confirmErase = false
+    @ObservedObject private var usb = USBSerialManager.shared
     private let info = BuildInfo.load(from: AppSchemeHandler.bundledWebRoot)
+
+    private var usbStatus: String {
+        switch usb.status {
+        case .unsupported: "Unavailable"
+        case .activationUnknown: "Check Settings › Unkernel › Drivers"
+        case .driverDisabled: "Driver disabled"
+        case .ready: "Ready"
+        case .attached(let ports): "\(ports.count) attached"
+        }
+    }
 
     var body: some View {
         @Bindable var settings = settings
@@ -92,6 +105,15 @@ struct SettingsView: View {
                     Text("Machine")
                 } footer: {
                     Text("With Keep Changes on, the root file system's changes and /data are saved in the app's storage and survive restarts; the setting applies at the next restart.")
+                }
+
+                Section("USB") {
+                    LabeledContent("USB Serial", value: usbStatus)
+                    if usb.status == .activationUnknown || usb.status == .driverDisabled {
+                        Button("Open Driver Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                    }
                 }
 
                 Section("Diagnostics") {

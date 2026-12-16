@@ -39,6 +39,7 @@ struct UnkernelApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .task { await USBSerialManager.shared.monitor() }
                 .environment(settings)
                 .environment(vm)
                 .preferredColorScheme(.dark)
@@ -51,6 +52,7 @@ struct UnkernelApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { vm.enterBackground() }
+            if phase == .active { Task { await USBSerialManager.shared.refreshAfterForegrounding() } }
             Telemetry.record(.appLifecycle(Self.stateName(phase)))
         }
     }
