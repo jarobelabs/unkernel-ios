@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 import Foundation
 
 /// The bundled Linux distributions (App/Web/<name>.erofs). Debian is the

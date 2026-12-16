@@ -23,12 +23,15 @@ unsupported iOS versions.
 | --- | --- |
 | `App/Sources/` | Swift: `UnkernelApp`, `Views/` (SwiftUI), `Web/` (web view, scheme handler, VM controller), `Core/` (pure logic, unit-tested) |
 | `App/Web/` | **Built, committed** web bundle served to the web view: `index.html`, `app.js`, `app.css`, `unkernel.wasm` (kernel), `alpine.erofs` (4 MB), `build-info.json`, `SHA256SUMS`; plus **`debian.erofs` (78 MB, gitignored, fetched by `Scripts/fetch-distros.sh`)** |
-| `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script) |
+| `App/Resources/Licenses/` | License texts shown in Acknowledgements (written by the build script), the bundled copies of `LICENSE` and `SOURCE-OFFER.md`, and the package manifests `debian-13-packages.tsv` / `alpine-3.24-packages.tsv` (written by `Scripts/gen-manifests.sh`) |
+| `LICENSE`, `NOTICE`, `SOURCE-OFFER.md` | The app's license (GPL-2.0-or-later), what's bundled under which license, and the GPL-2.0 §3(b) written offer (see Licensing) |
+| `docs/pre-public-checklist.md` | What must be settled before the repository goes public |
 | `App/Resources/Assets.xcassets` | App icon (made by `Scripts/make-icon.swift`), accent and launch colors |
 | `web/` | Web source: `package.json` + `package-lock.json` (pinned), `src/main.ts` (terminal + boot), `src/nativenet.ts` (network backend), `src/termsize.ts`, `src/index.html`, `src/style.css` |
 | `Scripts/build-web.sh` | Reproducible web build into `App/Web/` |
 | `Scripts/fetch-distros.sh` | Downloads and SHA-256-verifies `debian.erofs` into `App/Web/` (idempotent) |
-| `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS |
+| `Scripts/gen-manifests.sh` | Reads each image offline (erofs-utils) and writes its package manifest TSV |
+| `Tests/UnkernelTests/` | XCTest: Range parsing, MIME types, path safety, headers, settings, keys, terminal geometry, distros, DNS, package manifests and license files |
 | `Tests/UnkernelUITests/` | XCUITest: rotation through every orientation with the keyboard bar in use (crash regression) |
 | `project.yml` | XcodeGen spec (`Unkernel.xcodeproj` is generated and gitignored) |
 | `.github/workflows/testflight.yml` | CI: tests on every push/PR; TestFlight on push to `main` |
@@ -64,8 +67,30 @@ download against a SHA-256 pinned in the script. It also checks the kernel wasm
 from npm against a pinned SHA-256. It then bundles `src/main.ts` with esbuild
 (ESM, so the SDK's `new URL("./unkernel.wasm", import.meta.url)` still resolves
 next to `app.js`), copies the kernel and image, writes `build-info.json` and
-`SHA256SUMS`, and refreshes the license texts. CI runs
-`shasum -c App/Web/SHA256SUMS` to catch a half-committed build.
+`SHA256SUMS`, and refreshes the license texts (including the bundled copies of
+`LICENSE` and `SOURCE-OFFER.md`). CI runs `shasum -c App/Web/SHA256SUMS` to
+catch a half-committed build.
+
+Last, if erofs-utils is installed, it runs `Scripts/gen-manifests.sh`, which
+can also be run on its own:
+
+```sh
+brew install erofs-utils           # once
+Scripts/fetch-distros.sh           # debian.erofs must be present
+bash Scripts/gen-manifests.sh      # then commit App/Resources/Licenses/*-packages.tsv
+```
+
+It reads each image without booting it (`dump.erofs --cat`, or
+`fsck.erofs --extract` into a temporary directory). Debian rows come from
+`var/lib/dpkg/status` plus each package's DEP-5 `usr/share/doc/<pkg>/copyright`,
+with snapshot.debian.org and sources.debian.org links for the exact source
+version. Alpine rows come from `lib/apk/db/installed` (name, version, license,
+aports origin and commit). Each TSV's header records the image's SHA-256, and
+`PackageManifestTests` fails if that no longer matches `build-info.json`, so a
+manifest can't go stale when an image is bumped. A Debian package without a
+copyright file in the image makes the script exit 3: GPL-2.0 §1 needs the
+license to ship with the binaries, so that is an upstream image problem to
+fix, not to hide.
 
 To bump unkernel: change the version in `web/package.json`, run
 `npm install --package-lock-only` in `web/`, then update `UNKERNEL_VERSION`,
@@ -383,12 +408,17 @@ transport-independent for that reason. DEBUG builds accept
   toggle, Erase Saved Data, diagnostics (JSPI,
   secure context, isolation, workers, IndexedDB, Range, storage, boot time,
   log), and links.
-- Acknowledgements: the GPL-2.0 notice for the Linux kernel and unkernel kernel,
-  with the exact source (commit and release links) and the full GPL text; MIT
-  texts for the unkernel SDK, xterm.js and its fit and serialize addons; and the release's
+- Acknowledgements: the app's own license (GPL-2.0-or-later, the repository
+  link and `LICENSE`) and the written source offer (`SOURCE-OFFER.md`, with the
+  app version and a mail link) at the top; the GPL-2.0 notice for the Linux
+  kernel and unkernel kernel, with the exact source (commit and release links),
+  the offer in its footer, and the full GPL text; MIT texts for the unkernel
+  SDK, xterm.js and its fit and serialize addons; the release's
   `THIRD-PARTY.md` (BusyBox, Debian, Alpine and others); Debian and Alpine
   notices (per-package licenses in `/usr/share/doc/*/copyright`, the Debian
-  trademark note).
+  trademark note); and per distro a searchable "Packages (N)" list (name,
+  version, license, source package) whose detail shows the selectable source
+  URLs, parsed from the bundled TSV by `PackageManifest`.
 
 ### Rotation crash (TestFlight build 8) and the DEBUG bypass
 
@@ -424,13 +454,51 @@ DEBUG builds only (`#if DEBUG`, absent from Release):
 
 ## Licensing
 
-`App/Web/unkernel.wasm` is Linux plus unkernel's
-kernel code, under GPL-2.0. Its complete corresponding source is
-<https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1>
-(release <https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c>).
-The unkernel SDK is MIT. Debian and Alpine packages keep their own licenses
-(Debian is a registered trademark of Software in the Public Interest, Inc.). All of these
-are shown in the app under Settings › Acknowledgements.
+The app's own code (everything in this repository that Jarobe Labs wrote:
+`App/Sources`, `Tests`, `web/src`, `Scripts`) is **GPL-2.0-or-later**: see
+[`LICENSE`](LICENSE). Each such file carries
+`SPDX-License-Identifier: GPL-2.0-or-later`. Generated or vendored output
+(`App/Web/`, `App/Resources/Licenses/`) carries no header.
+
+What the app bundles:
+
+| Component | License | Source |
+| --- | --- | --- |
+| `unkernel.wasm` (Linux kernel + unkernel kernel code) | GPL-2.0 | <https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1> (release [`v0.3.0-261208-e33fa0c`](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c)) |
+| unkernel SDK (JavaScript, in `app.js`) | MIT | same commit |
+| xterm.js, @xterm/addon-fit, @xterm/addon-serialize | MIT | <https://github.com/xtermjs/xterm.js> (versions in `web/package-lock.json`) |
+| Debian 13 image `debian-13.7-f690ed220a14dcec` | per package | [`debian-13-packages.tsv`](App/Resources/Licenses/debian-13-packages.tsv): license, source package and version, snapshot.debian.org / sources.debian.org links |
+| Alpine 3.24 image `alpine-3.24.4-aec4c39d8fbadfdc` | per package | [`alpine-3.24-packages.tsv`](App/Resources/Licenses/alpine-3.24-packages.tsv): license, aports origin and commit ([aports `v3.24.4`](https://gitlab.alpinelinux.org/alpine/aports/-/tree/v3.24.4)) |
+
+Debian is a registered trademark of Software in the Public Interest, Inc.
+[`NOTICE`](NOTICE) summarises this. The written offer for the complete
+corresponding source of every GPL and LGPL component (GPL-2.0 §3(b)) is
+[`SOURCE-OFFER.md`](SOURCE-OFFER.md). All of it is shown in the app under
+Settings › Acknowledgements.
+
+### App Store distribution
+
+As the copyright holder of the code Jarobe Labs owns in this repository,
+Jarobe Labs grants this additional permission, in the manner of
+[iSH](https://github.com/ish-app/ish):
+
+> As an additional permission under GPL-2.0-or-later, you may distribute this
+> program, or works based on it, through the Apple App Store and other app
+> stores whose terms of service impose usage rules or digital rights
+> management on the copies they distribute, provided that the corresponding
+> source code of the program is made available under the GNU General Public
+> License (for example under the terms of `SOURCE-OFFER.md`). This permission
+> applies only to code whose copyright Jarobe Labs holds.
+
+This permission does not, and cannot, extend to the kernel (`unkernel.wasm`)
+or to any other third-party GPL or LGPL component the app bundles, including
+the packages in the Debian and Alpine images. Those are distributed under
+their own licenses, and nothing in the app's terms of use or its EULA
+restricts the rights the GPL or LGPL gives you for them.
+
+Whether to publish a custom App Store Connect EULA (instead of Apple's
+standard one) is Patrick's decision and is not part of this change. This
+section is not legal advice.
 
 ## CI / TestFlight
 

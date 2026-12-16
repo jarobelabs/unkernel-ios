@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Shared helpers for TestFlight publish signing.
 
 Used by the isolated-keychain import check, App Store profile preparation,

@@ -76,6 +76,13 @@ targets:
     sources:
       - Tests/UnkernelTests
       - App/Sources/Core
+      # The bundled license texts, package manifests and build-info.json, so
+      # the tests read exactly what the app ships (PackageManifestTests).
+      - path: App/Resources/Licenses
+        type: folder
+        buildPhase: resources
+      - path: App/Web/build-info.json
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
