@@ -43,6 +43,71 @@ final class TelemetryPolicyTests: XCTestCase {
         XCTAssertEqual(TelemetryPolicy.Breadcrumb.vmState("ls -la /data").message, "other")
     }
 
+    func testBootPhaseBreadcrumbs() {
+        for phase in GuestBootPhase.allCases {
+            let crumb = TelemetryPolicy.Breadcrumb.bootPhase(phase.rawValue)
+            XCTAssertEqual(crumb.category, "vm.phase")
+            XCTAssertEqual(crumb.message, phase.rawValue)
+            XCTAssertTrue(TelemetryPolicy.allowsBreadcrumb(category: crumb.category, message: crumb.message))
+        }
+        XCTAssertEqual(TelemetryPolicy.Breadcrumb.bootPhase("root@unkernel").message, "other")
+        XCTAssertFalse(TelemetryPolicy.allowsBreadcrumb(category: "vm.phase", message: "running cat /data"))
+        // The policy's fixed words must track the app's enums.
+        XCTAssertEqual(TelemetryPolicy.bootPhases, Set(GuestBootPhase.allCases.map(\.rawValue)))
+        XCTAssertEqual(TelemetryPolicy.distros, Set(Distro.allCases.map(\.rawValue)))
+    }
+
+    func testMemoryContextValues() {
+        let context = TelemetryPolicy.MemoryContext(
+            host: HostMemorySnapshot(physFootprintBytes: 312_400_000, availableBytes: 2_500_000_000),
+            guestMiB: 1024, distro: "debian", jitEnabled: true, bootPhase: "kernel",
+            guestTouchedBytes: 64_000_000, estimatedWebContentBytes: -5
+        )
+        let values = context.values
+        XCTAssertEqual(values["host_footprint_mb"] as? Int, 312)
+        XCTAssertEqual(values["host_available_mb"] as? Int, 2500)
+        XCTAssertEqual(values["guest_mib"] as? Int, 1024)
+        XCTAssertEqual(values["distro"] as? String, "debian")
+        XCTAssertEqual(values["jit_enabled"] as? Bool, true)
+        XCTAssertEqual(values["boot_phase"] as? String, "kernel")
+        XCTAssertEqual(values["guest_touched_mb"] as? Int, 64)
+        XCTAssertEqual(values["webcontent_estimate_mb"] as? Int, -1)
+
+        let odd = TelemetryPolicy.MemoryContext(
+            host: HostMemorySnapshot(physFootprintBytes: -1, availableBytes: 0),
+            distro: "ls /data", bootPhase: "secret"
+        )
+        XCTAssertEqual(odd.values["distro"] as? String, "other")
+        XCTAssertEqual(odd.values["boot_phase"] as? String, "other")
+        XCTAssertEqual(odd.values["host_footprint_mb"] as? Int, -1)
+        XCTAssertNil(odd.values["guest_mib"])
+
+        // Everything MemoryContext produces survives the breadcrumb sanitizer unchanged.
+        let sanitized = TelemetryPolicy.sanitizeBreadcrumbData(values)
+        XCTAssertEqual(Set((sanitized ?? [:]).keys), Set(values.keys))
+    }
+
+    func testSanitizeBreadcrumbDataDropsText() {
+        let data: [String: Any] = [
+            "host_footprint_mb": 300,
+            "guest_mib": "root@unkernel:~# cat /data/secret",
+            "distro": "cat /data/secret",
+            "boot_phase": "ready",
+            "terminal": "hello",
+            "url": "https://example.com",
+        ]
+        let kept = TelemetryPolicy.sanitizeBreadcrumbData(data)
+        XCTAssertEqual(Set((kept ?? [:]).keys), ["host_footprint_mb", "boot_phase"])
+        XCTAssertNil(TelemetryPolicy.sanitizeBreadcrumbData(["terminal": "hello"]))
+        XCTAssertNil(TelemetryPolicy.sanitizeBreadcrumbData(nil))
+    }
+
+    func testHostMemorySnapshotReadsThisProcess() {
+        let snapshot = HostMemorySnapshot.current()
+        XCTAssertGreaterThan(snapshot.physFootprintBytes, 0)
+        XCTAssertGreaterThanOrEqual(snapshot.availableBytes, 0)
+    }
+
     func testSanitizeUserIsAlwaysNil() {
         XCTAssertNil(TelemetryPolicy.sanitize(user: ["id": "installation-id"]))
     }

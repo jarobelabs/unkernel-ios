@@ -49,7 +49,8 @@ that can be tested live in `App/Sources/Core/TelemetryPolicy.swift`.
 | `enableAppHangTracking` | `false` | Not declared |
 | `attachScreenshot`, `attachViewHierarchy` | `false` | Automatic screenshots could show terminal text |
 | `enableNetworkBreadcrumbs`, `enableCaptureFailedRequests` | `false` | No URLs (Browsing History) |
-| `enableAutoBreadcrumbTracking` | `false` | Only the app's fixed breadcrumbs: app lifecycle, memory warning, VM state (allowlisted again in `beforeBreadcrumb` and `beforeSend`) |
+| `enableAutoBreadcrumbTracking` | `false` | Only the app's fixed breadcrumbs: app lifecycle, memory warning, VM state, boot phase (allowlisted again in `beforeBreadcrumb` and `beforeSend`) |
+| breadcrumb data and `vm` context | `TelemetryPolicy.MemoryContext` only, re-filtered by `sanitizeBreadcrumbData` | Other Diagnostic Data: the app process's `phys_footprint` and `os_proc_available_memory()` in MB, guest MiB, distro, JIT on/off, boot phase, guest touched and estimated WebContent MB. Numbers and fixed words only |
 | logs | off (SDK default, never enabled) | Not declared |
 | `enableCrashHandler`, `enableWatchdogTerminationTracking` | Settings › Privacy › **Share Crash Reports** (default on, applies at next launch) | Crash Data, opt-out |
 

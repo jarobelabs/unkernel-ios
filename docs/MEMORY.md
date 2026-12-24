@@ -146,6 +146,22 @@ guest size), the last five of twenty termination records, current history, boot
 phase, and the formula above. Sentry receives a fixed breadcrumb and non-fatal
 `webcontent_terminated` event containing the same safe numeric/enumerated data.
 
+## App-process watchdog kills (UNKERNEL-IOS-4)
+
+A Sentry `WatchdogTermination` means iOS killed the **app process**, not
+WebContent, so `RecoveryPolicy` never sees it and the event has no stack. To
+tell a host-side jetsam from the guest's WebContent cost, every `vm.state`
+change, every boot-phase advance (`vm.phase`: compile … ready) and every
+memory warning (`device.memory`) carries a numeric `MemoryContext`: the app's
+`phys_footprint` (`task_vm_info`, what jetsam compares to the limit) and
+`os_proc_available_memory()` in MB, guest MiB, distro, JIT, boot phase, and
+the last heartbeat's touched/estimated WebContent MB. The same values are kept
+as the scope's `vm` context and refreshed on each five-second heartbeat, so a
+watchdog event reports the last values from at most one heartbeat before the
+kill. On a device, compare `host_footprint_mb + host_available_mb` (the app
+limit) with the last footprint, and check Analytics Data for a `JetsamEvent`
+naming `Unkernel` versus `com.apple.WebKit.WebContent`.
+
 ## Measure memory limit
 
 Release builds expose **Settings › Diagnostics › Measure memory limit…**. The
