@@ -217,6 +217,20 @@ final class VMController: NSObject {
         flush()
     }
 
+    /// The app process's memory plus this boot's guest configuration, for Sentry breadcrumbs
+    /// and the `vm` context (numbers and fixed words only).
+    var memoryContext: TelemetryPolicy.MemoryContext {
+        TelemetryPolicy.MemoryContext(
+            host: .current(),
+            guestMiB: allocatedMemoryMiB ?? bootMemoryMiB ?? nextBootMemoryMiB,
+            distro: (bootDistro ?? machines.active?.distro)?.rawValue,
+            jitEnabled: bootJIT,
+            bootPhase: bootPhase.rawValue,
+            guestTouchedBytes: lastHeartbeat?.guestTouchedBytes,
+            estimatedWebContentBytes: lastHeartbeat?.estimatedFootprintBytes
+        )
+    }
+
     private func memoryHistoryKey(distro: Distro, jitEnabled: Bool) -> MemoryHistoryKey {
         MemoryHistoryKey(deviceModel: Self.deviceModel, osMajor: Self.osMajor, distro: distro, jitEnabled: jitEnabled)
     }
@@ -839,6 +853,9 @@ final class VMController: NSObject {
             if let heartbeat = Self.heartbeat(from: message) {
                 lastHeartbeat = heartbeat
                 updatePeaks(heartbeat)
+                // UNKERNEL-IOS-4: keep the app process's footprint current in the Sentry scope,
+                // so a watchdog kill reports the last values (at most one heartbeat old).
+                Telemetry.updateMemoryContext(memoryContext)
             }
         case "probeProgress":
             guard let raw = message["pass"] as? String, let pass = MemoryProbeResult.Pass(rawValue: raw),

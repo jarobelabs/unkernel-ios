@@ -72,7 +72,9 @@ enum Telemetry {
                 Telemetry.scrub(event, crashReportsEnabled: crashReports)
             }
             options.beforeBreadcrumb = { @Sendable crumb in
-                TelemetryPolicy.allowsBreadcrumb(category: crumb.category, message: crumb.message) ? crumb : nil
+                guard TelemetryPolicy.allowsBreadcrumb(category: crumb.category, message: crumb.message) else { return nil }
+                crumb.data = TelemetryPolicy.sanitizeBreadcrumbData(crumb.data)
+                return crumb
             }
         }
         isEnabled = true
@@ -80,16 +82,32 @@ enum Telemetry {
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { record(.memoryWarning) }
+            MainActor.assumeIsolated { record(.memoryWarning, memory: memoryContextProvider?()) }
         }
     }
 
-    /// Adds one of the app's fixed breadcrumbs. Free text can't be passed in.
-    static func record(_ breadcrumb: TelemetryPolicy.Breadcrumb) {
+    /// Supplies the current guest configuration for memory-warning breadcrumbs (set by the app).
+    static var memoryContextProvider: (() -> TelemetryPolicy.MemoryContext)?
+
+    /// Adds one of the app's fixed breadcrumbs. Free text can't be passed in; `memory` adds
+    /// only the numeric/enumerated MemoryContext values and also refreshes the `vm` context.
+    static func record(_ breadcrumb: TelemetryPolicy.Breadcrumb, memory: TelemetryPolicy.MemoryContext? = nil) {
         guard isEnabled else { return }
-        let crumb = Sentry.Breadcrumb(level: .info, category: breadcrumb.category)
+        let crumb = Sentry.Breadcrumb(level: breadcrumb == .memoryWarning ? .warning : .info, category: breadcrumb.category)
         crumb.message = breadcrumb.message
+        if let memory {
+            crumb.data = memory.values
+            updateMemoryContext(memory)
+        }
         SentrySDK.addBreadcrumb(crumb)
+    }
+
+    /// Keeps the latest MemoryContext as the scope's `vm` context. The SDK persists the scope,
+    /// so the next launch's WatchdogTermination event carries the last values before the kill.
+    static func updateMemoryContext(_ memory: TelemetryPolicy.MemoryContext) {
+        guard isEnabled else { return }
+        let values = memory.values
+        SentrySDK.configureScope { scope in scope.setContext(value: values, key: "vm") }
     }
 
     /// A fixed-name non-fatal event with numeric/enum diagnostics only. The
@@ -187,6 +205,7 @@ enum Telemetry {
         event.breadcrumbs = event.breadcrumbs?.filter {
             TelemetryPolicy.allowsBreadcrumb(category: $0.category, message: $0.message)
         }
+        event.breadcrumbs?.forEach { $0.data = TelemetryPolicy.sanitizeBreadcrumbData($0.data) }
         return event
     }
 }

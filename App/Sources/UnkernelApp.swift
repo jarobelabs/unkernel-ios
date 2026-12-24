@@ -15,6 +15,7 @@ struct UnkernelApp: App {
         _vm = State(initialValue: vm)
 
         Telemetry.start(settings: settings)
+        Telemetry.memoryContextProvider = { vm.memoryContext }
         Analytics.start(settings: settings)
         // A shake opens the bug report sheet (RageShake), not iOS's "Undo Typing"
         // alert, which would otherwise appear while the terminal has the keyboard.
@@ -47,7 +48,12 @@ struct UnkernelApp: App {
                 .onChange(of: vm.phase) { old, new in
                     // Boot progress updates the phase often; record only state changes.
                     let name = Self.stateName(new)
-                    if name != Self.stateName(old) { Telemetry.record(.vmState(name)) }
+                    if name != Self.stateName(old) { Telemetry.record(.vmState(name), memory: vm.memoryContext) }
+                }
+                .onChange(of: vm.bootPhase) { _, phase in
+                    // Kernel entry, userland and readiness happen after "running"; UNKERNEL-IOS-4's
+                    // watchdog kills land in that window.
+                    Telemetry.record(.bootPhase(phase.rawValue), memory: vm.memoryContext)
                 }
         }
         .onChange(of: scenePhase) { _, phase in
