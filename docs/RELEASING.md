@@ -17,8 +17,8 @@ Related: [Contributing](CONTRIBUTING.md) · [App Store](APP_STORE.md) · [Teleme
 ## Pipeline at a glance
 
 1. A change lands on `main` by pull request (see [CONTRIBUTING.md](CONTRIBUTING.md)).
-2. `test` runs on the self-hosted Mac mini on pushes to `main` and manual
-   dispatches. Changes limited to `site/**`, `docs/**` or Markdown files skip
+2. `test` runs on a GitHub-hosted macOS runner (`xcode-27`) on pull requests,
+   pushes to `main` and manual dispatches. Changes limited to `site/**`, `docs/**` or Markdown files skip
    the workflow.
 3. On an eligible push to `main`, `publish` archives, signs, uploads to
    TestFlight. It adds the build to internal groups if `TESTFLIGHT_TESTER_EMAIL`
@@ -29,7 +29,7 @@ Related: [Contributing](CONTRIBUTING.md) · [App Store](APP_STORE.md) · [Teleme
 ## Workflow details (`.github/workflows/testflight.yml`)
 
 `.github/workflows/testflight.yml` follows **textvault-ios**. Every job runs on
-the org runner `[self-hosted, macOS, ARM64, mac-mini]`. The signing helpers
+the GitHub-hosted `xcode-27` image (arm64) with Xcode 27.2. The signing helpers
 are in `Scripts/` (Python):
 
 | Script | Role |
@@ -41,18 +41,17 @@ are in `Scripts/` (Python):
 | `distribute_testflight.py` | Waits for processing and adds the build to every internal TestFlight group |
 | `test_ci_signing.py` | Unit tests (no certs, keychain or network): `python3 -m unittest discover -s Scripts -p 'test_*.py'` |
 
-- **test** (pushes to `main` and manual dispatches; test jobs are serialised machine-wide
-  through the `mac-mini-simulator` concurrency group): reclaim disk (the runner's disk is nearly full),
+- **test** (pull requests, pushes to `main` and manual dispatches; no secrets):
   run `Scripts/fetch-distros.sh` (debian.erofs) and `xcodegen generate`, verify
   the `App/Web` checksums (which include debian.erofs), run the signing-script
   unit tests, create a per-run "Unkernel CI …" simulator, and run
   `xcodebuild test` (unit tests plus the rotation UI test), then delete the
-  simulator and `.build`.
+  simulator.
 - **publish** (push to `main`, or manual with `publish=true`):
   0. Run `Scripts/fetch-distros.sh` before `xcodegen generate`, so the archive bundles Debian.
   1. Write `ASC_KEY_P8`, the raw .p8 PEM text (not base64).
   2. Import `APPLE_DISTRIBUTION_CERT_P12` / `APPLE_DISTRIBUTION_CERT_PASSWORD`
-     into an isolated keychain, and verify it is Apple Distribution.
+     into an ephemeral keychain in `$RUNNER_TEMP` (deleted in clean-up), and verify it is Apple Distribution.
   3. Run `prepare_appstore_signing.py`, then `apply_ci_signing.py`.
   4. Archive (Release). The build number is `git rev-list --count HEAD`, and
      `SENTRY_DSN` comes from the repo secret.
@@ -78,33 +77,31 @@ The committed `exportOptions.plist` (the same as textvault's) is only for local
 
 ## Runner notes
 
-- The org-level self-hosted runner is registered on the Mac mini
-  (`Patricks-Mac-mini`) with labels `self-hosted, macOS, ARM64, mac-mini` (the
-  mini's other labels include `xcode`). Xcode is selected on the machine, and
-  the workflow never runs `xcode-select`; it only prints the toolchain.
-  Today the mini has **Xcode 26.6**, which is why the iOS 27 deployment-target
-  change (PR 3, JAR-328) is blocked: it needs Xcode 27 installed side by side.
-- **Concurrency.** `concurrency: ios-<branch>` with cancel-in-progress means one
-  run per branch, and
-  `mac-mini-simulator` serialises the simulator test jobs of this repo. A newer
-  push cancels an older in-flight run, including a publishing one.
-- **External-drive simulator hang.** See [Troubleshooting](../README.md#troubleshooting).
-  CI copies the checkout to `~/Library/Caches/unkernel-ci/<run>-<attempt>` on
-  the internal disk and runs `xcodebuild` from there, with
-  `-collect-test-diagnostics never`.
+- All workflows run on GitHub-hosted macOS (`runs-on: xcode-27`, the arm64
+  Xcode 27 image from actions/runner-images), free for this public repo. The
+  org's self-hosted Mac mini runners do not take public-repo jobs (JAR-437).
+  Xcode 27.2 is selected with a job-level
+  `DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer`; the image
+  default (27.1) is left alone. If the image drops 27.2, the "Require Xcode 27"
+  step fails and names the path to fix.
+- **Concurrency.** `concurrency: ios-<branch>` (head branch for PRs) with
+  cancel-in-progress means one run per branch. A newer push cancels an older
+  in-flight run, including a publishing one.
+- `xcodebuild test` runs with `-collect-test-diagnostics never`.
 - **One retry** only when the test runner fails to start ("timed out while
   preparing to run tests" / "never began executing tests"). Real test
   failures are never retried.
-- **Disk.** The first step deletes old `Unkernel CI …` simulators, `.build`
-  and stale `unkernel-ci` copies, because cancelled jobs cannot clean up.
 - The manual `ASC crashes` and `ASC inspect` workflows (`asc-crashes.yml`,
   `asc-inspect.yml`) are read-only diagnostics (`workflow_dispatch`). They use
   the ASC API key and delete it afterwards.
 
 ## Public-repo caveat
 
-Fork PRs cannot run on self-hosted runners. The workflows on the Mac mini
-accept only pushes to `main` and manual dispatches. See
+CI runs only on GitHub-hosted runners, never on the self-hosted Mac mini. The
+`test` job runs for pull requests (including fork PRs, which GitHub holds for
+approval for first-time contributors) and has no secrets. `publish`, the only
+job with signing secrets, runs only for pushes to `main` and manual
+dispatches, never for `pull_request`. See
 [pre-public-checklist.md](pre-public-checklist.md).
 
 ## Local build and the web bundle
