@@ -1,7 +1,7 @@
 # Written offer for source code (GNU GPL v2, section 3(b))
 
-Offer revision 1, 2026-12-10. Covers Unkernel for iPhone and iPad 1.0.0 and
-every later build that bundles unkernel `v0.3.0-261208-e33fa0c` and the images
+Offer revision 2, 2026-12-26. Covers Unkernel for iPhone and iPad 1.0.0 and
+every later build that bundles unkernel `v0.3.0-261211-8c60aa6` and the images
 named below. The app shows its exact version and build under Settings ›
 About; Settings › Acknowledgements shows this offer. A release that changes
 any bundled component ships a new revision of this file.
@@ -18,7 +18,7 @@ General Public License (LGPL). That covers:
   code);
 - every package installed in the bundled Debian 13 image
   (`debian-13.7-f690ed220a14dcec`) and Alpine Linux 3.24 image
-  (`alpine-3.24.4-aec4c39d8fbadfdc`);
+  (`alpine-3.24.4-7709c4a26075de90`);
 - the Unkernel app itself (GPL-2.0-or-later).
 
 We deliver it on a medium customarily used for software interchange, for a
@@ -34,10 +34,10 @@ our obligation under GPL-2.0 section 3(b) and stays valid whether or not these
 sites stay online.
 
 - **Kernel** (`unkernel.wasm`, GPL-2.0): the unkernel repository at commit
-  `e33fa0cd7c874eda0f3d586eb58832b14ccea7b1`,
-  <https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1>,
-  release tag `v0.3.0-261208-e33fa0c`,
-  <https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c>.
+  `8c60aa603a3e57e385b2abc7217702faf9a6cf81`,
+  <https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81>,
+  release tag `v0.3.0-261211-8c60aa6`,
+  <https://github.com/pithings/unkernel/releases/tag/v0.3.0-261211-8c60aa6>.
 - **Debian packages**: each package's source name and exact source version,
   with its links on <https://snapshot.debian.org> and
   <https://sources.debian.org>, are listed in

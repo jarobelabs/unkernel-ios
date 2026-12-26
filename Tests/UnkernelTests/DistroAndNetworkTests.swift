@@ -34,6 +34,6 @@ final class DistroAndNetworkTests: XCTestCase {
         guard FileManager.default.fileExists(atPath: web.path) else { throw XCTSkip("source tree not reachable") }
         let info = BuildInfo.load(from: web)
         XCTAssertEqual(info.image(of: .debian), "debian-13.7-f690ed220a14dcec")
-        XCTAssertEqual(info.image(of: .alpine), "alpine-3.24.4-aec4c39d8fbadfdc")
+        XCTAssertEqual(info.image(of: .alpine), "alpine-3.24.4-7709c4a26075de90")
     }
 }

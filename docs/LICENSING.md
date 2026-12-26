@@ -12,11 +12,11 @@ What the app bundles:
 
 | Component | License | Source |
 | --- | --- | --- |
-| `unkernel.wasm` (Linux kernel + unkernel kernel code) | GPL-2.0 | <https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1> (release [`v0.3.0-261208-e33fa0c`](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261208-e33fa0c)) |
+| `unkernel.wasm` (Linux kernel + unkernel kernel code) | GPL-2.0 | <https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81> (release [`v0.3.0-261211-8c60aa6`](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261211-8c60aa6)) |
 | unkernel SDK (JavaScript, in `app.js`) | MIT | same commit |
 | xterm.js, @xterm/addon-fit, @xterm/addon-serialize | MIT | <https://github.com/xtermjs/xterm.js> (versions in `web/package-lock.json`) |
 | Debian 13 image `debian-13.7-f690ed220a14dcec` | per package | [`debian-13-packages.tsv`](../App/Resources/Licenses/debian-13-packages.tsv): license, source package and version, snapshot.debian.org / sources.debian.org links |
-| Alpine 3.24 image `alpine-3.24.4-aec4c39d8fbadfdc` | per package | [`alpine-3.24-packages.tsv`](../App/Resources/Licenses/alpine-3.24-packages.tsv): license, aports origin and commit ([aports `v3.24.4`](https://gitlab.alpinelinux.org/alpine/aports/-/tree/v3.24.4)) |
+| Alpine 3.24 image `alpine-3.24.4-7709c4a26075de90` | per package | [`alpine-3.24-packages.tsv`](../App/Resources/Licenses/alpine-3.24-packages.tsv): license, aports origin and commit ([aports `v3.24.4`](https://gitlab.alpinelinux.org/alpine/aports/-/tree/v3.24.4)) |
 
 Debian is a registered trademark of Software in the Public Interest, Inc.
 [`NOTICE`](../NOTICE) summarises this. The written offer for the complete

@@ -1,7 +1,7 @@
-# image: alpine-3.24.4-aec4c39d8fbadfdc
+# image: alpine-3.24.4-7709c4a26075de90
 # file: alpine.erofs
-# sha256: dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a
-# generated: 2026-12-10 by Scripts/gen-manifests.sh
+# sha256: 562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc
+# generated: 2026-12-26 by Scripts/gen-manifests.sh
 # aports: https://gitlab.alpinelinux.org/alpine/aports/-/tree/v3.24.4 (source = aports origin; source_url = the package's aports commit)
 name	version	source	source_version	license	source_url
 alpine-baselayout	3.7.2-r1	alpine-baselayout	3.7.2-r1	GPL-2.0-only	https://gitlab.alpinelinux.org/alpine/aports/-/tree/60a7585bbab2fa0f762504eb617dbca90216e31f
