@@ -59,12 +59,12 @@ xcodegen generate
 xcodebuild test -project Unkernel.xcodeproj -scheme Unkernel \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 python3 -m unittest discover -s Scripts -p 'test_*.py'
-(cd web && npm ci && npm test)      # web unit tests; not run in CI
+(cd web && npm ci && npm test)      # web unit tests (CI runs them too)
 ```
 
-Fork PRs cannot run on the self-hosted runners. The Mac mini runs the Xcode
-and Python tests on pushes to `main` and manual dispatches. Run the checks
-locally before opening a PR.
+CI runs the Xcode, web and Python tests on GitHub-hosted macOS runners for
+every pull request (no secrets are available to PR runs). Run the checks
+locally before opening a PR anyway.
 
 ## Documentation
 

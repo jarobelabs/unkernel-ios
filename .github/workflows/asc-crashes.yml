@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   inspect:
-    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    runs-on: xcode-27
     timeout-minutes: 10
     env:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

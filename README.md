@@ -141,8 +141,8 @@ Full details and the reasoning behind custom scheme versus a loopback server are
 
 - macOS with **Xcode 27** (iOS 27 SDK) and an iOS 27 or later simulator runtime,
   since iOS 27.0 is the deployment target. CI uses Xcode 27.2 at
-  `/Applications/Xcode-27.2.app` through `DEVELOPER_DIR` (the runner's
-  `xcode-select` is left unchanged).
+  `/Applications/Xcode_27.2.app` on GitHub's hosted `xcode-27` image, through
+  `DEVELOPER_DIR` (the image's `xcode-select` default is left unchanged).
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 - `curl` and `shasum` (to fetch `debian.erofs`).
 - Only if you rebuild the web bundle: Node 20+ and, for package manifests,
@@ -196,18 +196,18 @@ python3 -m unittest discover -s Scripts -p 'test_*.py'    # CI signing scripts
 
 ## CI and TestFlight
 
-`.github/workflows/testflight.yml` runs on the org's self-hosted Mac mini runner
-(labels `self-hosted, macOS, ARM64, mac-mini`):
+`.github/workflows/testflight.yml` runs on GitHub-hosted macOS runners (the
+arm64 `xcode-27` image, Xcode 27.2), which are free for this public repo:
 
 Changes limited to `site/**`, `docs/**` or Markdown files skip automatic runs.
 
-- **`test`**, on pushes to `main` and manual runs: fetch the
-  distro images, generate the project, verify the web bundle checksums, run the
-  signing-script tests, then build and test on a per-run simulator from a copy
-  of the checkout on the internal disk. One run per branch, and simulator jobs
-  are serialised.
+- **`test`**, on pull requests, pushes to `main` and manual runs (no secrets):
+  fetch the distro images, generate the project, verify the web bundle
+  checksums, run the web and signing-script tests, then build and test on a
+  per-run simulator. One run per branch.
 - **`publish`**, on eligible pushes to `main` (or a manual run with `publish=true`):
-  manual Apple Distribution signing from an isolated keychain, archive in
+  manual Apple Distribution signing from an ephemeral keychain created and
+  deleted in the job, archive in
   Release with the build number set to the commit count, export and upload to
   TestFlight, then add the build to internal groups if the
   `TESTFLIGHT_TESTER_EMAIL` repository variable is set.
@@ -259,16 +259,11 @@ in git. Run `Scripts/fetch-distros.sh`, then `xcodegen generate` again.
 builds never have one. For TestFlight builds, check that the `SENTRY_DSN` secret is
 set (the publish job logs a warning when it is not).
 
-**CI: simulator tests hang or "timed out while preparing to run tests".** Since the
-Mac mini rebooted, simulator processes block forever opening any file on the external
-drive `/Volumes/Projects`, where the runner's work folders live (host processes are
-fine). The workflow therefore copies the checkout to
-`~/Library/Caches/unkernel-ci/` on the internal disk and runs `xcodebuild` from
-there with `-collect-test-diagnostics never` (otherwise it spends 10 minutes
-collecting diagnostics after the tests have passed). Restoring simulator access to
-`/Volumes/Projects` is an open infrastructure item. If a run still fails to start,
-the workflow erases the simulator and retries once; a real test failure is never
-retried.
+**CI: simulator tests hang or "timed out while preparing to run tests".** The
+workflow runs `xcodebuild` with `-collect-test-diagnostics never` (otherwise it
+can spend 10 minutes collecting diagnostics after the tests have passed). If the
+test runner fails to start, the workflow erases the simulator and retries once;
+a real test failure is never retried.
 
 **CI: a TestFlight upload failed on signing.** The bundle ID and App Store profile
 are created automatically through the ASC API, but the App Store Connect app record
