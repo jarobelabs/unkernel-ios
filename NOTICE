@@ -8,8 +8,8 @@ version (GPL-2.0-or-later). See LICENSE.
 The app bundles third-party software under its own licenses:
 
 - unkernel.wasm: the Linux kernel and unkernel's kernel code, GPL-2.0.
-  Source: https://github.com/pithings/unkernel/tree/e33fa0cd7c874eda0f3d586eb58832b14ccea7b1
-  (release v0.3.0-261208-e33fa0c).
+  Source: https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81
+  (release v0.3.0-261211-8c60aa6).
 - unkernel SDK (JavaScript): MIT.
 - xterm.js (@xterm/xterm) and its fit and serialize addons: MIT.
 - Debian 13 image (debian-13-packages.tsv) and Alpine Linux 3.24 image

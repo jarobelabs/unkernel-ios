@@ -20,17 +20,17 @@ OUT="$ROOT/App/Web"
 LICENSES="$ROOT/App/Resources/Licenses"
 
 # Must match the "unkernel" version in web/package.json.
-UNKERNEL_VERSION="0.3.0-261208-e33fa0c"
+UNKERNEL_VERSION="0.3.0-261211-8c60aa6"
 UNKERNEL_TAG="v$UNKERNEL_VERSION"
-UNKERNEL_COMMIT="e33fa0cd7c874eda0f3d586eb58832b14ccea7b1"
+UNKERNEL_COMMIT="8c60aa603a3e57e385b2abc7217702faf9a6cf81"
 RELEASE_URL="https://github.com/pithings/unkernel/releases/download/$UNKERNEL_TAG"
 
 # SHA-256 of every pinned input that is not covered by package-lock.json's integrity.
-ALPINE_SHA256="dc82c43f120ba8e0ff9444dc80da489519c8e97fcd9c979b99630e12f297046a"   # = distros.json
+ALPINE_SHA256="562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc"   # = distros.json
 THIRD_PARTY_SHA256="3aaf44e8680f98a5c37918f47397b3b68a5ba426b5ccce21a059b04f7cc1dab4"
-DISTROS_SHA256="554f32e33ef7ef61e9076c16dc86c3a6911f43fe7097c660376d00852fd9fcb6"
+DISTROS_SHA256="dfc6d8fa14157817715307b45925764fd30ccd0a7bacc7ececda778d1adf2d01"
 # Checked after npm ci, as a second line of defence (the lock already pins it).
-KERNEL_SHA256="d22b3b9da315ac1ac3f4553eb3df3b9f3387d5ca4d62182189722f44e3f1085e"
+KERNEL_SHA256="462be42ae29e3b0797dbb49fd55bf1a092d8b7f31c4dcd781c42038edd52d61b"
 
 sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 verify() {

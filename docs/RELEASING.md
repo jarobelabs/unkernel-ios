@@ -156,9 +156,9 @@ Pinned versions (`App/Web/build-info.json`):
 
 | Component | Version | SHA-256 |
 | --- | --- | --- |
-| unkernel (npm, SDK + kernel) | `0.3.0-261208-e33fa0c` (commit `e33fa0cd7c874eda0f3d586eb58832b14ccea7b1`) | `unkernel.wasm` `d22b3b9d…f1085e` |
-| Debian image (default) | `debian-13.7-f690ed220a14dcec` (release `v0.3.0-261208-e33fa0c`), 77,791,232 bytes | `debian.erofs` `15c80aff…7cdf78` |
-| Alpine image | `alpine-3.24.4-aec4c39d8fbadfdc` (release `v0.3.0-261208-e33fa0c`), 4,046,848 bytes | `alpine.erofs` `dc82c43f…f297046a` |
+| unkernel (npm, SDK + kernel) | `0.3.0-261211-8c60aa6` (commit `8c60aa603a3e57e385b2abc7217702faf9a6cf81`) | `unkernel.wasm` `462be42a…52d61b` |
+| Debian image (default) | `debian-13.7-f690ed220a14dcec` (release `v0.3.0-261211-8c60aa6`), 77,791,232 bytes | `debian.erofs` `15c80aff…7cdf78` |
+| Alpine image | `alpine-3.24.4-7709c4a26075de90` (release `v0.3.0-261211-8c60aa6`), 4,046,848 bytes | `alpine.erofs` `562fe590…9c28bc` |
 | @xterm/xterm, @xterm/addon-fit, @xterm/addon-serialize, @xterm/addon-web-links | 6.0.0, 0.11.0, 0.14.0, 0.12.0 | npm integrity in `web/package-lock.json` |
 
 ### App Store screenshots

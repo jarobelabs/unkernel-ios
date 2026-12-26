@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/App/Web"
 # Must match UNKERNEL_TAG in Scripts/build-web.sh.
-UNKERNEL_TAG="v0.3.0-261208-e33fa0c"
+UNKERNEL_TAG="v0.3.0-261211-8c60aa6"
 RELEASE_URL="https://github.com/pithings/unkernel/releases/download/$UNKERNEL_TAG"
 
 # name  size  sha256 (from the release's distros.json)
